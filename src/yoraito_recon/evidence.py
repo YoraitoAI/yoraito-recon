@@ -20,7 +20,7 @@ def generate_evidence_pack(store: ReconStore, output_path: str) -> str:
     """
     sources = store.get_sources()
     transactions = store.get_transactions()
-    matches = store.get_matches()
+    matches = store.get_match_groups()
     exceptions = store.get_exceptions()
 
     # Build evidence data
@@ -63,7 +63,7 @@ def generate_evidence_pack(store: ReconStore, output_path: str) -> str:
 def generate_report(store: ReconStore) -> str:
     """Generate a text reconciliation report."""
     sources = store.get_sources()
-    matches = store.get_matches()
+    matches = store.get_match_groups()
     exceptions = store.get_exceptions()
     txns = store.get_transactions()
 
@@ -83,7 +83,7 @@ def generate_report(store: ReconStore) -> str:
     lines.append("SUMMARY")
     lines.append("-" * 40)
     lines.append(f"  Total transactions: {len(txns)}")
-    lines.append(f"  Total matches: {len(matches)}")
+    lines.append(f"  Total match groups: {len(matches)}")
     lines.append(f"  Total exceptions: {len(exceptions)}")
     lines.append(f"  Open exceptions: {sum(1 for e in exceptions if e['status'] == 'open')}")
     if txns:
@@ -94,8 +94,8 @@ def generate_report(store: ReconStore) -> str:
     lines.append("MATCHES")
     lines.append("-" * 40)
     for m in matches:
-        lines.append(f"  [{m['match_type']}] {m['source_a_id']} <-> {m['source_b_id']} "
-                     f"(confidence: {m['confidence']:.2f})")
+        members = ', '.join(m.get('members', []) and [mm['transaction_id'] for mm in m['members']] or [])
+        lines.append(f"  [{m['match_type']}] {members} (confidence: {m['confidence']:.2f})")
 
     lines.append("")
     lines.append("EXCEPTIONS")

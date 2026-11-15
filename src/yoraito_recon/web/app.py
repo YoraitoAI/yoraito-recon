@@ -142,6 +142,8 @@ def api_match(amount_tolerance: float = Form(0.01), date_tolerance: int = Form(3
     match_groups, unmatched = run_matching_nway(all_txns, amount_tolerance, date_tolerance, vendor_threshold)
     exceptions = generate_exceptions_nway(all_txns, unmatched, match_groups)
 
+    store.save_match_groups(match_groups)
+    store.save_exceptions(exceptions)
     store.close()
 
     total_txns = sum(len(t) for t in all_txns)
@@ -178,12 +180,12 @@ def api_match(amount_tolerance: float = Form(0.01), date_tolerance: int = Form(3
 def api_summary():
     store = ReconStore()
     sources = store.get_sources()
-    matches = store.get_matches()
+    matches = store.get_match_groups()
     exceptions = store.get_exceptions()
     store.close()
     return JSONResponse(content={
         "sources": [{"id": s["id"], "name": s["name"], "type": s["type"], "count": s["record_count"]} for s in sources],
-        "matches": len(matches),
+        "match_groups": len(matches),
         "exceptions": len(exceptions),
         "open_exceptions": sum(1 for e in exceptions if e["status"] == "open"),
     })

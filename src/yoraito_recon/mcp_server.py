@@ -75,7 +75,7 @@ def recon_match(amount_tolerance: float = 0.01, date_tolerance: int = 3, vendor_
     return json.dumps({
         "source_a": {"name": src_a["name"], "count": len(txns_a)},
         "source_b": {"name": src_b["name"], "count": len(txns_b)},
-        "matches": len(matches),
+        "match_groups": len(matches),
         "unmatched_a": len(unmatched_a),
         "unmatched_b": len(unmatched_b),
         "exceptions": len(exceptions),
@@ -108,12 +108,12 @@ def recon_summary() -> str:
     """
     store = ReconStore()
     sources = store.get_sources()
-    matches = store.get_matches()
+    matches = store.get_match_groups()
     exceptions = store.get_exceptions()
     store.close()
     return json.dumps({
         "sources": [{"id": s["id"], "name": s["name"], "type": s["type"], "count": s["record_count"]} for s in sources],
-        "matches": len(matches),
+        "match_groups": len(matches),
         "exceptions": len(exceptions),
         "open_exceptions": sum(1 for e in exceptions if e["status"] == "open"),
     }, indent=2)

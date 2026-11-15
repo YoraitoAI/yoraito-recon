@@ -154,6 +154,8 @@ def main(argv=None):
         groups, unmatched = run_matching_nway(all_txns, args.amount_tolerance, args.date_tolerance, args.vendor_threshold)
         exceptions = generate_exceptions_nway(all_txns, unmatched, groups)
 
+        store.save_match_groups(groups)
+        store.save_exceptions(exceptions)
         store.close()
 
         total = sum(len(t) for t in all_txns)
@@ -182,13 +184,13 @@ def main(argv=None):
     elif args.cmd == "summary":
         store = ReconStore(args.db)
         sources = store.get_sources()
-        matches = store.get_matches()
+        matches = store.get_match_groups()
         exceptions = store.get_exceptions()
         store.close()
         print(f"Sources: {len(sources)}")
         for s in sources:
             print(f"  - {s['name']} ({s['type']}, {s['record_count']} records)")
-        print(f"Matches: {len(matches)}")
+        print(f"Match groups: {len(matches)}")
         print(f"Exceptions: {len(exceptions)} (open: {sum(1 for e in exceptions if e['status'] == 'open')})")
 
     elif args.cmd == "report":

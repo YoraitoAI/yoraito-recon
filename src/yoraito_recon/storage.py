@@ -8,7 +8,7 @@ from typing import Any
 
 import duckdb
 
-from .models import Source, Transaction, MatchGroup, Exception_, ReconciliationResult
+from .models import Source, Transaction, MatchGroup, MatchGroupMember, Exception_
 
 
 class ReconStore:
@@ -49,10 +49,8 @@ class ReconStore:
             )
         """)
         self.conn.execute("""
-            CREATE TABLE IF NOT EXISTS matches (
+            CREATE TABLE IF NOT EXISTS match_groups (
                 id VARCHAR PRIMARY KEY,
-                source_a_id VARCHAR NOT NULL,
-                source_b_id VARCHAR NOT NULL,
                 match_type VARCHAR NOT NULL,
                 confidence DOUBLE NOT NULL,
                 match_criteria JSON,
@@ -61,17 +59,27 @@ class ReconStore:
             )
         """)
         self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS match_group_members (
+                match_group_id VARCHAR NOT NULL,
+                transaction_id VARCHAR NOT NULL,
+                source_id VARCHAR NOT NULL,
+                PRIMARY KEY (match_group_id, transaction_id)
+            )
+        """)
+        self.conn.execute("""
             CREATE TABLE IF NOT EXISTS exceptions (
                 id VARCHAR PRIMARY KEY,
                 transaction_id VARCHAR NOT NULL,
+                source_id VARCHAR NOT NULL,
                 type VARCHAR NOT NULL,
-                suggested_match_id VARCHAR,
+                suggested_matches JSON,
                 confidence DOUBLE,
                 reason VARCHAR,
                 status VARCHAR DEFAULT 'open',
                 resolved_by VARCHAR,
                 resolved_at TIMESTAMP,
-                resolution VARCHAR
+                resolution VARCHAR,
+                ai_explanation VARCHAR
             )
         """)
 
@@ -98,31 +106,35 @@ class ReconStore:
                   t.source_id, t.date, t.amount, t.reference, t.vendor, t.description,
                   t.account_code, t.account_name, t.currency, json.dumps(t.raw_data)])
 
-    def save_matches(self, matches: list[Match]):
-        for m in matches:
+    def save_match_groups(self, groups: list[MatchGroup]):
+        for g in groups:
             self.conn.execute("""
-                INSERT INTO matches (id, source_a_id, source_b_id, match_type, confidence, match_criteria, status, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO match_groups (id, match_type, confidence, match_criteria, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT (id) DO UPDATE SET
-                    source_a_id = ?, source_b_id = ?, match_type = ?, confidence = ?,
-                    match_criteria = ?, status = ?
-            """, [m.id, m.source_a_id, m.source_b_id, m.match_type.value, m.confidence,
-                  json.dumps(m.match_criteria), m.status.value, m.created_at or None,
-                  m.source_a_id, m.source_b_id, m.match_type.value, m.confidence,
-                  json.dumps(m.match_criteria), m.status.value])
+                    match_type = ?, confidence = ?, match_criteria = ?, status = ?
+            """, [g.id, g.match_type.value, g.confidence, json.dumps(g.match_criteria),
+                  g.status.value, g.created_at or None,
+                  g.match_type.value, g.confidence, json.dumps(g.match_criteria), g.status.value])
+            for m in g.members:
+                self.conn.execute("""
+                    INSERT INTO match_group_members (match_group_id, transaction_id, source_id)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT (match_group_id, transaction_id) DO NOTHING
+                """, [g.id, m.transaction_id, m.source_id])
 
     def save_exceptions(self, exceptions: list[Exception_]):
         for e in exceptions:
             self.conn.execute("""
-                INSERT INTO exceptions (id, transaction_id, type, suggested_match_id, confidence, reason, status, resolved_by, resolved_at, resolution)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO exceptions (id, transaction_id, source_id, type, suggested_matches, confidence, reason, status, resolved_by, resolved_at, resolution, ai_explanation)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (id) DO UPDATE SET
-                    transaction_id = ?, type = ?, suggested_match_id = ?, confidence = ?,
-                    reason = ?, status = ?, resolved_by = ?, resolved_at = ?, resolution = ?
-            """, [e.id, e.transaction_id, e.type.value, e.suggested_match_id, e.confidence, e.reason,
-                  e.status.value, e.resolved_by, e.resolved_at, e.resolution,
-                  e.transaction_id, e.type.value, e.suggested_match_id, e.confidence, e.reason,
-                  e.status.value, e.resolved_by, e.resolved_at, e.resolution])
+                    transaction_id = ?, source_id = ?, type = ?, suggested_matches = ?, confidence = ?,
+                    reason = ?, status = ?, resolved_by = ?, resolved_at = ?, resolution = ?, ai_explanation = ?
+            """, [e.id, e.transaction_id, e.source_id, e.type.value, json.dumps(e.suggested_matches),
+                  e.confidence, e.reason, e.status.value, e.resolved_by, e.resolved_at, e.resolution, e.ai_explanation,
+                  e.transaction_id, e.source_id, e.type.value, json.dumps(e.suggested_matches), e.confidence,
+                  e.reason, e.status.value, e.resolved_by, e.resolved_at, e.resolution, e.ai_explanation])
 
     def get_transactions(self, source_id: str | None = None) -> list[dict]:
         if source_id:
@@ -139,10 +151,17 @@ class ReconStore:
         cols = [d[0] for d in self.conn.description]
         return [dict(zip(cols, r)) for r in rows]
 
-    def get_matches(self) -> list[dict]:
-        rows = self.conn.execute("SELECT * FROM matches").fetchall()
+    def get_match_groups(self) -> list[dict]:
+        rows = self.conn.execute("SELECT * FROM match_groups").fetchall()
         cols = [d[0] for d in self.conn.description]
-        return [dict(zip(cols, r)) for r in rows]
+        groups = [dict(zip(cols, r)) for r in rows]
+        for g in groups:
+            members = self.conn.execute(
+                "SELECT transaction_id, source_id FROM match_group_members WHERE match_group_id = ?",
+                [g["id"]]
+            ).fetchall()
+            g["members"] = [{"transaction_id": m[0], "source_id": m[1]} for m in members]
+        return groups
 
     def get_exceptions(self, status: str | None = None) -> list[dict]:
         if status:
