@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from .parser import parse_file, detect_columns
-from .matching import run_matching, generate_exceptions
+from .matching import run_matching_nway, generate_exceptions_nway
 from .models import SourceType
 from .storage import ReconStore
 
@@ -23,9 +23,15 @@ def main(argv=None):
 
     # ingest
     ing = sub.add_parser("ingest", help="Import a source file")
-    ing.add_argument("file", help="CSV or Excel file")
+    ing.add_argument("file", help="CSV, Excel, or PDF file")
     ing.add_argument("--type", default="gl", choices=["gl", "bank", "subledger", "processor"])
     ing.add_argument("--source-name", default=None)
+
+    # ingest-multi
+    ingm = sub.add_parser("ingest-multi", help="Import multiple source files at once")
+    ingm.add_argument("files", nargs="+", help="CSV, Excel, or PDF files")
+    ingm.add_argument("--types", nargs="+", default=None, help="Source types (one per file)")
+    ingm.add_argument("--names", nargs="+", default=None, help="Source names (one per file)")
 
     # detect-columns
     dc = sub.add_parser("detect-columns", help="Auto-detect column mapping")
@@ -62,6 +68,17 @@ def main(argv=None):
     coa.add_argument("file_a", help="Source A accounts (CSV)")
     coa.add_argument("file_b", help="Source B accounts (CSV)")
 
+    # suggest-columns
+    sc = sub.add_parser("suggest-columns", help="AI-assisted column detection")
+    sc.add_argument("file", help="File to analyze")
+
+    # explain
+    ex2 = sub.add_parser("explain", help="AI explain an exception")
+    ex2.add_argument("exception_id", help="Exception ID")
+
+    # anomalies
+    sub.add_parser("anomalies", help="AI detect anomalies")
+
     # web
     web = sub.add_parser("web", help="Start web app")
     web.add_argument("--port", default="17843")
@@ -80,6 +97,20 @@ def main(argv=None):
         store.close()
         print(f"Ingested {len(transactions)} transactions from {path.name} as '{source.name}' ({source.type.value})")
         print(f"Columns detected: {detect_columns(list(transactions[0].raw_data.keys()) if transactions else [])}")
+
+    elif args.cmd == "ingest-multi":
+        for i, f in enumerate(args.files):
+            path = Path(f)
+            source_type = SourceType(args.types[i] if args.types and i < len(args.types) else "gl")
+            source_name = args.names[i] if args.names and i < len(args.names) else None
+            source, transactions = parse_file(path, source_type)
+            if source_name:
+                source.name = source_name
+            store = ReconStore()
+            store.save_source(source)
+            store.save_transactions(transactions)
+            store.close()
+            print(f"Ingested {len(transactions)} transactions from {path.name} as '{source.name}' ({source.type.value})")
 
     elif args.cmd == "detect-columns":
         import csv
@@ -113,30 +144,29 @@ def main(argv=None):
 
         # Convert to Transaction objects
         from .models import Transaction
-        txns_a = [Transaction(**{k: v for k, v in t.items() if k in Transaction.__dataclass_fields__}) for t in txns_a_raw]
-        txns_b = [Transaction(**{k: v for k, v in t.items() if k in Transaction.__dataclass_fields__}) for t in txns_b_raw]
+        all_txns = []
+        for src in sources:
+            txns_raw = store.get_transactions(src["id"])
+            txns = [Transaction(**{k: v for k, v in t.items() if k in Transaction.__dataclass_fields__}) for t in txns_raw]
+            all_txns.append(txns)
 
-        matches, unmatched_a, unmatched_b = run_matching(
-            txns_a, txns_b,
-            amount_tolerance=args.amount_tolerance,
-            date_tolerance_days=args.date_tolerance,
-            vendor_similarity_threshold=args.vendor_threshold,
-        )
-        exceptions = generate_exceptions(txns_a, txns_b, unmatched_a, unmatched_b, matches)
+        from .matching import run_matching_nway, generate_exceptions_nway
+        groups, unmatched = run_matching_nway(all_txns, args.amount_tolerance, args.date_tolerance, args.vendor_threshold)
+        exceptions = generate_exceptions_nway(all_txns, unmatched, groups)
 
-        store.save_matches(matches)
-        store.save_exceptions(exceptions)
         store.close()
 
-        print(f"Source A: {src_a['name']} ({len(txns_a)} transactions)")
-        print(f"Source B: {src_b['name']} ({len(txns_b)} transactions)")
-        print(f"Matches: {len(matches)}")
-        print(f"Unmatched A: {len(unmatched_a)}")
-        print(f"Unmatched B: {len(unmatched_b)}")
+        total = sum(len(t) for t in all_txns)
+        matched = sum(len(g.members) for g in groups)
+        print(f"Sources: {len(sources)}")
+        for i, src in enumerate(sources):
+            print(f"  - {src['name']} ({src['type']}, {len(all_txns[i])} transactions)")
+        print(f"Match groups: {len(groups)}")
+        print(f"Matched transactions: {matched}/{total}")
+        print(f"Unmatched: {sum(len(v) for v in unmatched.values())}")
         print(f"Exceptions: {len(exceptions)}")
-        if txns_a and txns_b:
-            match_rate = len(matches) / max(len(txns_a), len(txns_b)) * 100
-            print(f"Match rate: {match_rate:.1f}%")
+        if total > 0:
+            print(f"Match rate: {matched/total*100:.1f}%")
 
     elif args.cmd == "exceptions":
         store = ReconStore(args.db)
@@ -192,6 +222,44 @@ def main(argv=None):
         print(f"COA Mapping Suggestions ({len(suggestions)}):")
         for s in suggestions:
             print(f"  {s['source_a']} -> {s['source_b']} (confidence: {s['confidence']}, reason: {s['reason']})")
+
+    elif args.cmd == "suggest-columns":
+        from .ai import suggest_columns
+        source, transactions = parse_file(Path(args.file))
+        headers = list(transactions[0].raw_data.keys()) if transactions else []
+        sample = [t.raw_data for t in transactions[:3]]
+        suggestion = suggest_columns(headers, sample)
+        print(f"Auto-detected: {detect_columns(headers)}")
+        if suggestion:
+            print(f"AI suggested: {suggestion}")
+        else:
+            print("AI not available or no suggestion.")
+
+    elif args.cmd == "explain":
+        from .ai import explain_exception
+        store = ReconStore()
+        txns = store.get_transactions()
+        txn = next((t for t in txns if t["id"] == args.exception_id), None)
+        exceptions = store.get_exceptions()
+        exc = next((e for e in exceptions if e["transaction_id"] == args.exception_id), None)
+        store.close()
+        if not txn:
+            print("Transaction not found.")
+            return
+        print(explain_exception(exc or {}, txn, txn.get("source_id", "")))
+
+    elif args.cmd == "anomalies":
+        from .ai import detect_anomalies
+        store = ReconStore()
+        txns = store.get_transactions()
+        store.close()
+        anomalies = detect_anomalies(txns)
+        if anomalies:
+            print("Anomalies detected:")
+            for a in anomalies:
+                print(f"  - {a}")
+        else:
+            print("No anomalies detected (or AI not available).")
 
     elif args.cmd == "web":
         import os

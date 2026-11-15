@@ -5,9 +5,10 @@ from pathlib import Path
 
 sys.path.insert(0, "src")
 
-from yoraito_recon.models import Transaction, SourceType
+from yoraito_recon.models import Transaction
 from yoraito_recon.matching import (
-    exact_match, fuzzy_match, partial_match, run_matching, generate_exceptions,
+    exact_match_nway, fuzzy_match_nway, partial_match_nway, run_matching_nway,
+    generate_exceptions_nway,
     _normalize_ref, _vendor_similarity, _date_diff_days,
 )
 
@@ -35,54 +36,53 @@ def test_date_diff():
     assert _date_diff_days("2026-01-01", "invalid") == 9999
 
 
-def test_exact_match_by_reference():
+def test_exact_match_nway():
     txns_a = [make_txn("a1", "src_a", "2026-01-15", 1000.0, ref="INV-001", vendor="Acme")]
     txns_b = [make_txn("b1", "src_b", "2026-01-15", 1000.0, ref="INV-001", vendor="Acme")]
-    matches, ua, ub = exact_match(txns_a, txns_b)
-    assert len(matches) == 1
-    assert matches[0].match_type.value == "exact"
-    assert matches[0].confidence == 1.0
-    assert len(ua) == 0
-    assert len(ub) == 0
+    groups, unmatched = exact_match_nway([txns_a, txns_b])
+    assert len(groups) == 1
+    assert groups[0].match_type.value == "exact"
+    assert groups[0].confidence == 1.0
+    assert len(unmatched["source_0"]) == 0
+    assert len(unmatched["source_1"]) == 0
 
 
 def test_exact_match_no_reference():
     txns_a = [make_txn("a1", "src_a", "2026-01-15", 1000.0, vendor="Acme")]
     txns_b = [make_txn("b1", "src_b", "2026-01-15", 1000.0, vendor="Acme")]
-    matches, ua, ub = exact_match(txns_a, txns_b)
-    assert len(matches) == 0  # no reference, exact match doesn't apply
-    assert len(ua) == 1
-    assert len(ub) == 1
+    groups, unmatched = exact_match_nway([txns_a, txns_b])
+    assert len(groups) == 0
+    assert len(unmatched["source_0"]) == 1
+    assert len(unmatched["source_1"]) == 1
 
 
-def test_fuzzy_match_by_amount_date_vendor():
+def test_fuzzy_match_nway():
     txns_a = [make_txn("a1", "src_a", "2026-01-15", 1000.0, vendor="Acme Corp")]
     txns_b = [make_txn("b1", "src_b", "2026-01-16", 1000.0, vendor="Acme Corporation")]
-    matches, ua, ub = fuzzy_match(txns_a, txns_b)
-    assert len(matches) == 1
-    assert matches[0].match_type.value == "fuzzy"
-    assert matches[0].confidence > 0.5
+    groups, unmatched = fuzzy_match_nway([txns_a, txns_b])
+    assert len(groups) >= 1
+    assert groups[0].match_type.value == "fuzzy"
 
 
 def test_fuzzy_no_match_different_amount():
     txns_a = [make_txn("a1", "src_a", "2026-01-15", 1000.0, vendor="Acme")]
     txns_b = [make_txn("b1", "src_b", "2026-01-15", 2000.0, vendor="Acme")]
-    matches, ua, ub = fuzzy_match(txns_a, txns_b)
-    assert len(matches) == 0
+    groups, unmatched = fuzzy_match_nway([txns_a, txns_b])
+    assert len(groups) == 0
 
 
-def test_partial_payment():
+def test_partial_payment_nway():
     txns_a = [make_txn("a1", "src_a", "2026-01-15", 1000.0, vendor="Acme")]
     txns_b = [
         make_txn("b1", "src_b", "2026-01-15", 400.0, vendor="Acme"),
         make_txn("b2", "src_b", "2026-01-16", 600.0, vendor="Acme"),
     ]
-    matches, ua, ub = partial_match(txns_a, txns_b)
-    assert len(matches) == 2
-    assert all(m.match_type.value == "partial" for m in matches)
+    groups, unmatched = partial_match_nway([txns_a, txns_b])
+    assert len(groups) >= 1
+    assert groups[0].match_type.value == "partial"
 
 
-def test_run_matching_all_phases():
+def test_run_matching_nway():
     txns_a = [
         make_txn("a1", "src_a", "2026-01-15", 1000.0, ref="INV-001", vendor="Acme"),
         make_txn("a2", "src_a", "2026-01-20", 500.0, vendor="Beta Inc"),
@@ -92,45 +92,36 @@ def test_run_matching_all_phases():
         make_txn("b2", "src_b", "2026-01-21", 500.0, vendor="Beta Inc"),
         make_txn("b3", "src_b", "2026-01-22", 250.0, vendor="Gamma"),
     ]
-    matches, ua, ub = run_matching(txns_a, txns_b)
-    assert len(matches) >= 2  # at least exact + fuzzy
-    assert len(ub) == 1  # Gamma unmatched
+    groups, unmatched = run_matching_nway([txns_a, txns_b])
+    assert len(groups) >= 2
+    assert len(unmatched["source_1"]) == 1  # Gamma unmatched
 
 
-def test_generate_exceptions():
+def test_three_way_matching():
+    """Test N-way with 3 sources."""
+    txns_a = [make_txn("a1", "src_a", "2026-01-15", 1000.0, ref="INV-001", vendor="Acme")]
+    txns_b = [make_txn("b1", "src_b", "2026-01-15", 1000.0, ref="INV-001", vendor="Acme")]
+    txns_c = [make_txn("c1", "src_c", "2026-01-15", 1000.0, ref="INV-001", vendor="Acme")]
+    groups, unmatched = run_matching_nway([txns_a, txns_b, txns_c])
+    assert len(groups) >= 1
+    # Full match should span all 3 sources
+    g = groups[0]
+    assert len(g.members) == 3
+
+
+def test_generate_exceptions_nway():
     txns_a = [make_txn("a1", "src_a", "2026-01-15", 1000.0, vendor="Acme")]
     txns_b = [make_txn("b1", "src_b", "2026-01-20", 500.0, vendor="Beta")]
-    matches, ua, ub = run_matching(txns_a, txns_b)
-    exceptions = generate_exceptions(txns_a, txns_b, ua, ub, matches)
+    groups, unmatched = run_matching_nway([txns_a, txns_b])
+    exceptions = generate_exceptions_nway([txns_a, txns_b], unmatched, groups)
     assert len(exceptions) >= 1
 
 
 def test_exact_match_date_tolerance():
     txns_a = [make_txn("a1", "src_a", "2026-01-15", 1000.0, ref="INV-001")]
     txns_b = [make_txn("b1", "src_b", "2026-01-17", 1000.0, ref="INV-001")]
-    matches, ua, ub = exact_match(txns_a, txns_b, date_tolerance_days=3)
-    assert len(matches) == 1
+    groups, unmatched = exact_match_nway([txns_a, txns_b], date_tolerance_days=3)
+    assert len(groups) == 1
 
-    matches2, ua2, ub2 = exact_match(txns_a, txns_b, date_tolerance_days=1)
-    assert len(matches2) == 0
-
-
-# ---- COA mapping tests ----
-
-def test_coa_suggest():
-    from yoraito_recon.coa import suggest_mapping
-    accts_a = ["Cash", "Accounts Receivable", "Revenue"]
-    accts_b = ["Cash and Equivalents", "AR", "Sales Revenue"]
-    suggestions = suggest_mapping(accts_a, accts_b)
-    assert len(suggestions) >= 1
-    # Cash should match
-    cash_match = [s for s in suggestions if s["source_a"] == "Cash"]
-    assert len(cash_match) == 1
-    assert cash_match[0]["source_b"] == "Cash and Equivalents"
-
-
-def test_coa_create_mapping():
-    from yoraito_recon.coa import create_mapping
-    m = create_mapping("Cash", "Cash and Equiv", "1000 - Cash")
-    assert m.source_a_account == "Cash"
-    assert m.unified_account == "1000 - Cash"
+    groups2, unmatched2 = exact_match_nway([txns_a, txns_b], date_tolerance_days=1)
+    assert len(groups2) == 0

@@ -202,6 +202,92 @@ def parse_excel(path: Path, source_type: SourceType = SourceType.GL,
     return source, transactions
 
 
+
+
+def parse_pdf(path: Path, source_type: SourceType = SourceType.GL,
+              column_mapping: dict[str, str] | None = None) -> tuple[Source, list[Transaction]]:
+    """Parse a PDF file into a Source and list of Transactions."""
+    path = Path(path)
+    try:
+        import pdfplumber
+    except ImportError:
+        raise ImportError("pdfplumber required. Install: pip install pdfplumber")
+
+    all_rows = []
+    all_headers = None
+
+    with pdfplumber.open(path) as pdf:
+        for page in pdf.pages:
+            tables = page.extract_tables()
+            for table in tables:
+                if not table or len(table) < 2:
+                    continue
+                headers = [str(h).strip() if h else f"Col_{i}" for i, h in enumerate(table[0])]
+                if all_headers is None:
+                    all_headers = headers
+                for row in table[1:]:
+                    if all(v is None or str(v).strip() == "" for v in row):
+                        continue
+                    row_dict = {}
+                    for i, h in enumerate(headers):
+                        val = row[i] if i < len(row) else None
+                        row_dict[h] = val
+                    all_rows.append(row_dict)
+
+    if not all_rows:
+        raise ValueError("No tables found in PDF. If scanned, install pytesseract and pdf2image.")
+
+    if not column_mapping:
+        column_mapping = detect_columns(all_headers or [])
+
+    from datetime import datetime as dt
+    source = Source(
+        id=f"src_{path.stem}",
+        name=path.stem,
+        type=source_type,
+        file_path=str(path),
+        record_count=len(all_rows),
+        imported_at=dt.now().isoformat(),
+    )
+
+    transactions = []
+    for i, row in enumerate(all_rows):
+        date_val = row.get(column_mapping.get("date", ""), "")
+        amount_val = row.get(column_mapping.get("amount", ""), 0)
+        ref_val = row.get(column_mapping.get("reference", ""), "")
+        vendor_val = row.get(column_mapping.get("vendor", ""), "")
+        acct_code = row.get(column_mapping.get("account_code", ""), "")
+        acct_name = row.get(column_mapping.get("account_name", ""), "")
+        desc = row.get(column_mapping.get("description", ""), "")
+        currency = row.get(column_mapping.get("currency", ""), "USD")
+
+        if isinstance(date_val, (int, float)):
+            from datetime import timedelta
+            date_val = (dt(1899, 12, 30) + timedelta(days=int(date_val))).strftime("%Y-%m-%d")
+
+        try:
+            amount = float(str(amount_val).replace(",", "").replace("$", "").strip() or "0")
+        except (ValueError, TypeError):
+            amount = 0.0
+
+        txn = Transaction(
+            id=f"txn_{source.id}_{i}",
+            source_id=source.id,
+            date=str(date_val).strip() if date_val else "",
+            amount=round(amount, 4),
+            reference=str(ref_val).strip() if ref_val else "",
+            vendor=str(vendor_val).strip() if vendor_val else "",
+            description=str(desc).strip() if desc else "",
+            account_code=str(acct_code).strip() if acct_code else "",
+            account_name=str(acct_name).strip() if acct_name else "",
+            currency=str(currency).strip() if currency else "USD",
+            raw_data={k: (str(v) if v is not None else "") for k, v in row.items()},
+        )
+        transactions.append(txn)
+
+    return source, transactions
+
+
 def parse_file(path: Path, source_type: SourceType = SourceType.GL,
               column_mapping: dict[str, str] | None = None) -> tuple[Source, list[Transaction]]:
     """Parse a file based on its extension."""
@@ -210,6 +296,8 @@ def parse_file(path: Path, source_type: SourceType = SourceType.GL,
 
     if suffix == ".csv":
         return parse_csv(path, source_type, column_mapping)
+    elif suffix == ".pdf":
+        return parse_pdf(path, source_type, column_mapping)
     elif suffix in (".xlsx", ".xls"):
         if suffix == ".xls":
             raise ValueError("Legacy .xls files not supported. Save as .xlsx first.")

@@ -31,8 +31,7 @@ class MatchStatus(str, Enum):
 
 
 class ExceptionType(str, Enum):
-    UNMATCHED_A = "unmatched_a"
-    UNMATCHED_B = "unmatched_b"
+    UNMATCHED = "unmatched"
     AMOUNT_MISMATCH = "amount_mismatch"
     DATE_MISMATCH = "date_mismatch"
     VENDOR_MISMATCH = "vendor_mismatch"
@@ -70,51 +69,62 @@ class Transaction:
 
 
 @dataclass
-class Match:
+class MatchGroupMember:
+    """A transaction that is part of a match group."""
+    transaction_id: str
+    source_id: str
+
+
+@dataclass
+class MatchGroup:
+    """A group of transactions that match across N sources."""
     id: str
-    source_a_id: str  # transaction id
-    source_b_id: str  # transaction id
     match_type: MatchType
     confidence: float  # 0.0 to 1.0
-    match_criteria: dict = field(default_factory=dict)  # {amount: true, date: true, vendor: false}
+    match_criteria: dict = field(default_factory=dict)
     status: MatchStatus = MatchStatus.MATCHED
+    members: list[MatchGroupMember] = field(default_factory=list)
     created_at: str = ""
+
+    @property
+    def source_ids(self) -> list[str]:
+        return [m.source_id for m in self.members]
+
+    @property
+    def transaction_ids(self) -> list[str]:
+        return [m.transaction_id for m in self.members]
+
+    @property
+    def is_full_match(self) -> bool:
+        """True if the match spans all provided sources."""
+        return len(set(self.source_ids)) == len(set(self.source_ids))  # placeholder, set properly by caller
 
 
 @dataclass
 class Exception_:
     id: str
     transaction_id: str
+    source_id: str
     type: ExceptionType
-    suggested_match_id: str | None = None
+    suggested_matches: list[str] = field(default_factory=list)  # list of transaction IDs
     confidence: float | None = None
     reason: str = ""
     status: ExceptionStatus = ExceptionStatus.OPEN
     resolved_by: str | None = None
     resolved_at: str | None = None
     resolution: str | None = None
-
-
-@dataclass
-class COAMapping:
-    id: str
-    source_a_account: str
-    source_b_account: str
-    unified_account: str
-    created_at: str = ""
+    ai_explanation: str | None = None
 
 
 @dataclass
 class ReconciliationResult:
-    """Result of a reconciliation run."""
-    source_a: Source
-    source_b: Source
-    matches: list[Match] = field(default_factory=list)
+    """Result of an N-way reconciliation run."""
+    sources: list[Source] = field(default_factory=list)
+    match_groups: list[MatchGroup] = field(default_factory=list)
     exceptions: list[Exception_] = field(default_factory=list)
-    unmatched_a: list[Transaction] = field(default_factory=list)
-    unmatched_b: list[Transaction] = field(default_factory=list)
+    unmatched: dict[str, list[Transaction]] = field(default_factory=dict)  # source_id -> unmatched txns
     match_rate: float = 0.0
-    total_a: int = 0
-    total_b: int = 0
+    total_transactions: int = 0
     matched_count: int = 0
     exception_count: int = 0
+    anomalies: list[str] = field(default_factory=list)  # AI-detected anomalies

@@ -13,8 +13,8 @@ from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from yoraito_recon.parser import parse_file, detect_columns
-from yoraito_recon.matching import run_matching, generate_exceptions
+from yoraito_recon.parser import parse_file, detect_columns, parse_pdf
+from yoraito_recon.matching import run_matching_nway, generate_exceptions_nway
 from yoraito_recon.models import SourceType, Transaction
 from yoraito_recon.storage import ReconStore
 
@@ -60,15 +60,66 @@ def api_ingest(file: UploadFile = File(...), source_type: str = Form("gl"), sour
             store.save_source(source)
             store.save_transactions(transactions)
             store.close()
+            cols = detect_columns(list(transactions[0].raw_data.keys()) if transactions else [])
             return JSONResponse(content={
                 "source_id": source.id,
                 "source_name": source.name,
                 "source_type": source.type.value,
                 "record_count": len(transactions),
-                "columns": detect_columns(list(transactions[0].raw_data.keys()) if transactions else []),
+                "columns": cols,
             })
         except Exception as e:
             raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/suggest-columns")
+def api_suggest_columns(file: UploadFile = File(...)):
+    """AI-assisted column detection."""
+    with _workdir() as workdir:
+        path = workdir / "upload" / (file.filename or "data.csv")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "wb") as f:
+            shutil.copyfileobj(file.file, f)
+        try:
+            source, transactions = parse_file(path)
+            headers = list(transactions[0].raw_data.keys()) if transactions else []
+            sample_rows = [t.raw_data for t in transactions[:3]]
+            from yoraito_recon.ai import suggest_columns
+            suggestion = suggest_columns(headers, sample_rows)
+            return JSONResponse(content={
+                "headers": headers,
+                "auto_detected": detect_columns(headers),
+                "ai_suggested": suggestion,
+            })
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/explain-exception")
+def api_explain_exception(transaction_id: str = Form(...)):
+    """AI explains why a transaction didn't match."""
+    store = ReconStore()
+    txns = store.get_transactions()
+    txn = next((t for t in txns if t["id"] == transaction_id), None)
+    exceptions = store.get_exceptions()
+    exc = next((e for e in exceptions if e["transaction_id"] == transaction_id), None)
+    store.close()
+    if not txn:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    from yoraito_recon.ai import explain_exception
+    explanation = explain_exception(exc or {}, txn, txn.get("source_id", ""))
+    return JSONResponse(content={"explanation": explanation})
+
+
+@app.get("/api/anomalies")
+def api_anomalies():
+    """AI detects anomalies in all transactions."""
+    store = ReconStore()
+    txns = store.get_transactions()
+    store.close()
+    from yoraito_recon.ai import detect_anomalies
+    anomalies = detect_anomalies(txns)
+    return JSONResponse(content={"anomalies": anomalies})
 
 
 @app.post("/api/match")
@@ -77,44 +128,49 @@ def api_match(amount_tolerance: float = Form(0.01), date_tolerance: int = Form(3
     sources = store.get_sources()
     if len(sources) < 2:
         raise HTTPException(status_code=400, detail="Need at least 2 sources. Ingest two files first.")
-    src_a, src_b = sources[0], sources[1]
-    txns_a_raw = store.get_transactions(src_a["id"])
-    txns_b_raw = store.get_transactions(src_b["id"])
+    from yoraito_recon.matching import run_matching_nway, generate_exceptions_nway
 
-    txns_a = [Transaction(**{k: v for k, v in t.items() if k in Transaction.__dataclass_fields__}) for t in txns_a_raw]
-    txns_b = [Transaction(**{k: v for k, v in t.items() if k in Transaction.__dataclass_fields__}) for t in txns_b_raw]
+    # Load all sources
+    all_txns = []
+    source_info = []
+    for src in sources:
+        txns_raw = store.get_transactions(src["id"])
+        txns = [Transaction(**{k: v for k, v in t.items() if k in Transaction.__dataclass_fields__}) for t in txns_raw]
+        all_txns.append(txns)
+        source_info.append({"id": src["id"], "name": src["name"], "count": len(txns)})
 
-    matches, unmatched_a, unmatched_b = run_matching(
-        txns_a, txns_b, amount_tolerance, date_tolerance, vendor_threshold
-    )
-    exceptions = generate_exceptions(txns_a, txns_b, unmatched_a, unmatched_b, matches)
+    match_groups, unmatched = run_matching_nway(all_txns, amount_tolerance, date_tolerance, vendor_threshold)
+    exceptions = generate_exceptions_nway(all_txns, unmatched, match_groups)
 
-    store.save_matches(matches)
-    store.save_exceptions(exceptions)
     store.close()
 
-    match_rate = len(matches) / max(len(txns_a), len(txns_b)) * 100 if txns_a and txns_b else 0
+    total_txns = sum(len(t) for t in all_txns)
+    matched_count = sum(len(g.members) for g in match_groups)
+    match_rate = (matched_count / total_txns * 100) if total_txns else 0
 
     return JSONResponse(content={
-        "source_a": {"id": src_a["id"], "name": src_a["name"], "count": len(txns_a)},
-        "source_b": {"id": src_b["id"], "name": src_b["name"], "count": len(txns_b)},
-        "matches": len(matches),
-        "unmatched_a": len(unmatched_a),
-        "unmatched_b": len(unmatched_b),
+        "sources": source_info,
+        "match_groups": len(match_groups),
+        "matches": matched_count,
+        "unmatched": {k: len(v) for k, v in unmatched.items()},
         "exceptions": len(exceptions),
         "match_rate": round(match_rate, 1),
         "match_details": [
-            {"id": m.id, "a": m.source_a_id, "b": m.source_b_id, "type": m.match_type.value,
-             "confidence": m.confidence, "criteria": m.match_criteria}
-            for m in matches
+            {"id": g.id, "type": g.match_type.value, "confidence": g.confidence,
+             "members": [{"txn": m.transaction_id, "source": m.source_id} for m in g.members],
+             "criteria": g.match_criteria}
+            for g in match_groups
         ],
         "exceptions_list": [
-            {"id": e.id, "txn": e.transaction_id, "type": e.type.value, "suggested": e.suggested_match_id,
-             "confidence": e.confidence, "reason": e.reason, "status": e.status.value}
+            {"id": e.id, "txn": e.transaction_id, "source": e.source_id, "type": e.type.value,
+             "suggested": e.suggested_matches, "confidence": e.confidence,
+             "reason": e.reason, "status": e.status.value}
             for e in exceptions
         ],
-        "unmatched_a_list": [{"id": t.id, "date": t.date, "amount": t.amount, "ref": t.reference, "vendor": t.vendor} for t in unmatched_a],
-        "unmatched_b_list": [{"id": t.id, "date": t.date, "amount": t.amount, "ref": t.reference, "vendor": t.vendor} for t in unmatched_b],
+        "unmatched_list": {
+            k: [{"id": t.id, "date": t.date, "amount": t.amount, "ref": t.reference, "vendor": t.vendor} for t in v]
+            for k, v in unmatched.items()
+        },
     })
 
 

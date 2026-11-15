@@ -8,7 +8,7 @@ from typing import Any
 
 import duckdb
 
-from .models import Source, Transaction, Match, Exception_, COAMapping, ReconciliationResult
+from .models import Source, Transaction, MatchGroup, Exception_, ReconciliationResult
 
 
 class ReconStore:

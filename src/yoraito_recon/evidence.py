@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .models import Match, Exception_, Transaction
+from .models import Exception_, Transaction
 from .storage import ReconStore
 
 
