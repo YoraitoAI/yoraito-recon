@@ -7,21 +7,47 @@ AI is used for:
 3. Exception explanations (why something didn't match)
 4. Anomaly detection (duplicates, unusual patterns)
 5. Rule generation from observed patterns
+
+Every function degrades gracefully when no LLM is configured (see ``llm.get_llm_call``).
+When an LLM *is* configured but the call fails, the failure is logged (logger
+``yoraito_recon.ai``) rather than silently discarded.
 """
 
 from __future__ import annotations
 
 import json
-import os
-from typing import Any, Callable
+import logging
+import re
 
-from yoraito_recon.llm import get_llm_call  # reuse from model-diff pattern
+from yoraito_recon.llm import get_llm_call
 
-# We'll create a local llm module
-try:
-    from yoraito_recon.llm import get_llm_call
-except ImportError:
-    def get_llm_call():
+log = logging.getLogger(__name__)
+
+
+def _extract_json(text: str, expect: type) -> list | dict | None:
+    """Find the first JSON value of type ``expect`` (list or dict) in an LLM reply.
+
+    Handles ```json fences and surrounding prose, and nested structures.
+    """
+    text = re.sub(r"```(?:json)?", "", text or "", flags=re.IGNORECASE).strip()
+    decoder = json.JSONDecoder()
+    for i, ch in enumerate(text):
+        if ch in "[{":
+            try:
+                obj, _ = decoder.raw_decode(text[i:])
+            except ValueError:
+                continue
+            if isinstance(obj, expect):
+                return obj
+    return None
+
+
+def _ask(llm, system: str, prompt: str, expect: type):
+    """Call the LLM and parse a JSON reply; returns None on any failure (logged)."""
+    try:
+        return _extract_json(llm(system, prompt), expect)
+    except Exception as e:  # network, auth, missing SDK, bad JSON ...
+        log.warning("AI call failed: %s", e)
         return None
 
 
@@ -43,22 +69,17 @@ Map each column to one of these fields: date, amount, reference, vendor, descrip
 Return a JSON object mapping field_name -> header_name. Only include fields you can confidently map.
 If a column doesn't match any field, skip it."""
 
-    try:
-        result = llm("You are a financial data expert. Return only valid JSON.", prompt)
-        # Parse JSON from response
-        import re
-        json_match = re.search(r'\{[^}]+\}', result)
-        if json_match:
-            return json.loads(json_match.group())
-    except Exception:
-        pass
-    return None
+    result = _ask(llm, "You are a financial data expert. Return only valid JSON.", prompt, dict)
+    if not isinstance(result, dict):
+        return None
+    # only accept mappings that point at real headers
+    return {k: v for k, v in result.items() if isinstance(v, str) and v in headers} or None
 
 
 def suggest_matches(exception_txn: dict, candidate_txns: list[dict]) -> list[dict]:
     """AI suggests likely matches for an exception.
 
-    Returns list of {transaction_id, confidence, reason} dicts.
+    Returns list of {transaction_id, likelihood, reason} dicts.
     """
     llm = get_llm_call()
     if llm is None:
@@ -73,15 +94,7 @@ And these candidate transactions from other sources:
 Suggest which candidates might match, with a reason for each. Return a JSON array of objects:
 [{{"transaction_id": "...", "likelihood": "high/medium/low", "reason": "..."}}]"""
 
-    try:
-        result = llm("You are a reconciliation expert. Return only valid JSON.", prompt)
-        import re
-        json_match = re.search(r'\[.*\]', result, re.DOTALL)
-        if json_match:
-            return json.loads(json_match.group())
-    except Exception:
-        pass
-    return []
+    return _ask(llm, "You are a reconciliation expert. Return only valid JSON.", prompt, list) or []
 
 
 def explain_exception(exception: dict, transaction: dict, source_name: str) -> str:
@@ -91,7 +104,8 @@ def explain_exception(exception: dict, transaction: dict, source_name: str) -> s
     """
     llm = get_llm_call()
     if llm is None:
-        return f"Transaction {transaction.get('reference', transaction.get('id', ''))} in {source_name} was not matched. No AI available for explanation."
+        return (f"Transaction {transaction.get('reference') or transaction.get('id', '')} in {source_name} "
+                f"was not matched. No AI available for explanation.")
 
     prompt = f"""This transaction from {source_name} was not matched during reconciliation:
 {json.dumps(transaction, default=str)}
@@ -104,6 +118,7 @@ Explain in 2-3 sentences why this transaction likely didn't match and what the u
     try:
         return llm("You are a reconciliation expert. Be concise and specific.", prompt)
     except Exception as e:
+        log.warning("AI explanation failed: %s", e)
         return f"Could not generate explanation: {e}"
 
 
@@ -116,8 +131,7 @@ def detect_anomalies(transactions: list[dict]) -> list[str]:
     if llm is None:
         return []
 
-    # Sample transactions to avoid token limits
-    sample = transactions[:50]
+    sample = transactions[:50]  # keep the prompt within token limits
     prompt = f"""Analyze these {len(transactions)} transactions for anomalies:
 {json.dumps(sample, default=str)}
 
@@ -130,28 +144,22 @@ Look for:
 
 Return a JSON array of anomaly descriptions (strings). If no anomalies, return []."""
 
-    try:
-        result = llm("You are a financial auditor. Return only valid JSON array.", prompt)
-        import re
-        json_match = re.search(r'\[.*\]', result, re.DOTALL)
-        if json_match:
-            return json.loads(json_match.group())
-    except Exception:
-        pass
-    return []
+    result = _ask(llm, "You are a financial auditor. Return only valid JSON array.", prompt, list) or []
+    return [a if isinstance(a, str) else json.dumps(a) for a in result]
 
 
-def generate_rules(matched_pairs: list[dict]) -> list[dict]:
+def generate_rules(matched_groups: list[dict]) -> list[dict]:
     """AI proposes matching rules from observed patterns.
 
+    ``matched_groups`` is a list of ``{match_type, confidence, transactions: [...]}`` dicts.
     Returns list of {name, description, criteria} rule dicts.
     """
     llm = get_llm_call()
     if llm is None:
         return []
 
-    prompt = f"""Based on these successfully matched transaction pairs:
-{json.dumps(matched_pairs[:20], default=str)}
+    prompt = f"""Based on these successfully matched groups of transactions:
+{json.dumps(matched_groups[:20], default=str)}
 
 Propose 2-3 matching rules that could automate future reconciliations. Each rule should have:
 - name: short rule name
@@ -160,12 +168,4 @@ Propose 2-3 matching rules that could automate future reconciliations. Each rule
 
 Return a JSON array of rule objects."""
 
-    try:
-        result = llm("You are a reconciliation expert. Return only valid JSON.", prompt)
-        import re
-        json_match = re.search(r'\[.*\]', result, re.DOTALL)
-        if json_match:
-            return json.loads(json_match.group())
-    except Exception:
-        pass
-    return []
+    return _ask(llm, "You are a reconciliation expert. Return only valid JSON.", prompt, list) or []
