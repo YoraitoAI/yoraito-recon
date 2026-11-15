@@ -1,0 +1,160 @@
+"""CLI for yoraito-recon."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import argparse
+import sys
+from pathlib import Path
+
+from .parser import parse_file, detect_columns
+from .matching import run_matching, generate_exceptions
+from .models import SourceType
+from .storage import ReconStore
+
+
+def main(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
+
+    parser = argparse.ArgumentParser(prog="yoraito-recon", description="Account reconciliation engine")
+    sub = parser.add_subparsers(dest="cmd")
+
+    # ingest
+    ing = sub.add_parser("ingest", help="Import a source file")
+    ing.add_argument("file", help="CSV or Excel file")
+    ing.add_argument("--type", default="gl", choices=["gl", "bank", "subledger", "processor"])
+    ing.add_argument("--source-name", default=None)
+
+    # detect-columns
+    dc = sub.add_parser("detect-columns", help="Auto-detect column mapping")
+    dc.add_argument("file", help="CSV or Excel file")
+
+    # match
+    mt = sub.add_parser("match", help="Run matching engine")
+    mt.add_argument("--db", default=None, help="Database path")
+    mt.add_argument("--amount-tolerance", type=float, default=0.01)
+    mt.add_argument("--date-tolerance", type=int, default=3)
+    mt.add_argument("--vendor-threshold", type=float, default=0.8)
+
+    # exceptions
+    ex = sub.add_parser("exceptions", help="List exceptions")
+    ex.add_argument("--db", default=None)
+    ex.add_argument("--status", default=None)
+
+    # summary
+    sm = sub.add_parser("summary", help="Show reconciliation summary")
+    sm.add_argument("--db", default=None)
+
+    # web
+    web = sub.add_parser("web", help="Start web app")
+    web.add_argument("--port", default="17843")
+
+    args = parser.parse_args(argv)
+
+    if args.cmd == "ingest":
+        path = Path(args.file)
+        source_type = SourceType(args.type)
+        source, transactions = parse_file(path, source_type)
+        if args.source_name:
+            source.name = args.source_name
+        store = ReconStore(args.db if hasattr(args, 'db') and args.db else None)
+        store.save_source(source)
+        store.save_transactions(transactions)
+        store.close()
+        print(f"Ingested {len(transactions)} transactions from {path.name} as '{source.name}' ({source.type.value})")
+        print(f"Columns detected: {detect_columns(list(transactions[0].raw_data.keys()) if transactions else [])}")
+
+    elif args.cmd == "detect-columns":
+        import csv
+        path = Path(args.file)
+        if path.suffix.lower() == ".csv":
+            with open(path, "r", encoding="utf-8-sig") as f:
+                reader = csv.reader(f)
+                headers = next(reader)
+        else:
+            import openpyxl
+            wb = openpyxl.load_workbook(path, data_only=True)
+            ws = wb.active
+            headers = [str(c.value) for c in ws[1]]
+        mapping = detect_columns(headers)
+        print("Detected column mapping:")
+        for field, header in mapping.items():
+            print(f"  {field}: {header}")
+        print(f"\nUnmapped headers: {[h for h in headers if h not in mapping.values()]}")
+
+    elif args.cmd == "match":
+        store = ReconStore(args.db)
+        sources = store.get_sources()
+        if len(sources) < 2:
+            print("Error: need at least 2 sources. Ingest two files first.")
+            sys.exit(1)
+        # Use first two sources
+        src_a = sources[0]
+        src_b = sources[1]
+        txns_a_raw = store.get_transactions(src_a["id"])
+        txns_b_raw = store.get_transactions(src_b["id"])
+
+        # Convert to Transaction objects
+        from .models import Transaction
+        txns_a = [Transaction(**{k: v for k, v in t.items() if k in Transaction.__dataclass_fields__}) for t in txns_a_raw]
+        txns_b = [Transaction(**{k: v for k, v in t.items() if k in Transaction.__dataclass_fields__}) for t in txns_b_raw]
+
+        matches, unmatched_a, unmatched_b = run_matching(
+            txns_a, txns_b,
+            amount_tolerance=args.amount_tolerance,
+            date_tolerance_days=args.date_tolerance,
+            vendor_similarity_threshold=args.vendor_threshold,
+        )
+        exceptions = generate_exceptions(txns_a, txns_b, unmatched_a, unmatched_b, matches)
+
+        store.save_matches(matches)
+        store.save_exceptions(exceptions)
+        store.close()
+
+        print(f"Source A: {src_a['name']} ({len(txns_a)} transactions)")
+        print(f"Source B: {src_b['name']} ({len(txns_b)} transactions)")
+        print(f"Matches: {len(matches)}")
+        print(f"Unmatched A: {len(unmatched_a)}")
+        print(f"Unmatched B: {len(unmatched_b)}")
+        print(f"Exceptions: {len(exceptions)}")
+        if txns_a and txns_b:
+            match_rate = len(matches) / max(len(txns_a), len(txns_b)) * 100
+            print(f"Match rate: {match_rate:.1f}%")
+
+    elif args.cmd == "exceptions":
+        store = ReconStore(args.db)
+        exceptions = store.get_exceptions(args.status)
+        store.close()
+        if not exceptions:
+            print("No exceptions found.")
+            return
+        print(f"Exceptions ({len(exceptions)}):")
+        for e in exceptions:
+            print(f"  [{e['status']}] {e['type']}: {e['reason']} (confidence: {e['confidence']})")
+
+    elif args.cmd == "summary":
+        store = ReconStore(args.db)
+        sources = store.get_sources()
+        matches = store.get_matches()
+        exceptions = store.get_exceptions()
+        store.close()
+        print(f"Sources: {len(sources)}")
+        for s in sources:
+            print(f"  - {s['name']} ({s['type']}, {s['record_count']} records)")
+        print(f"Matches: {len(matches)}")
+        print(f"Exceptions: {len(exceptions)} (open: {sum(1 for e in exceptions if e['status'] == 'open')})")
+
+    elif args.cmd == "web":
+        import os
+        os.environ["YORAITO_PORT"] = args.port
+        from yoraito_recon.web.app import main as web_main
+        web_main()
+
+    else:
+        parser.print_help()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>yoraito-recon — Account Reconciliation</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f5f5f7; color: #1a1a2e; }
+  .container { max-width: 1100px; margin: 0 auto; padding: 20px; }
+  header { text-align: center; margin-bottom: 30px; }
+  header h1 { font-size: 2rem; color: #1a1a2e; }
+  .subtitle { color: #666; margin-top: 5px; }
+  .upload-section { display: flex; gap: 20px; margin-bottom: 20px; flex-wrap: wrap; }
+  .upload-box { flex: 1; min-width: 250px; background: white; border: 2px dashed #ccc; border-radius: 12px; padding: 20px; text-align: center; }
+  .upload-box h3 { margin-bottom: 10px; color: #4361ee; }
+  .upload-box select { margin: 10px 0; padding: 8px; border-radius: 6px; border: 1px solid #ccc; width: 100%; }
+  .upload-box input[type="file"] { margin: 10px 0; }
+  .file-name { color: #666; font-size: 0.9rem; margin-top: 5px; }
+  .actions { display: flex; gap: 10px; justify-content: center; width: 100%; margin-top: 10px; }
+  .btn { background: #4361ee; color: white; border: none; padding: 12px 24px; border-radius: 8px; cursor: pointer; font-size: 1rem; }
+  .btn:hover { background: #3a56d4; }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-secondary { background: #6c757d; }
+  .loading { text-align: center; padding: 40px; display: none; }
+  .spinner { border: 4px solid #f3f3f3; border-top: 4px solid #4361ee; border-radius: 50%; width: 40px; height: 40px; animation: spin 1s linear infinite; margin: 0 auto 10px; }
+  @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+  .results { display: none; }
+  .summary-bar { display: flex; gap: 15px; margin-bottom: 20px; flex-wrap: wrap; justify-content: center; }
+  .stat { background: white; border-radius: 8px; padding: 15px 20px; text-align: center; min-width: 100px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+  .stat-value { display: block; font-size: 1.8rem; font-weight: bold; color: #4361ee; }
+  .stat-label { display: block; font-size: 0.8rem; color: #666; margin-top: 3px; }
+  .section { background: white; border-radius: 8px; padding: 20px; margin-bottom: 15px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+  .section h3 { color: #4361ee; margin-bottom: 10px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+  th, td { border: 1px solid #ddd; padding: 8px; text-align: left; font-size: 0.85rem; }
+  th { background: #f0f0f0; }
+  .matched { background: #d4edda; }
+  .unmatched { background: #f8d7da; }
+  .exception { background: #fff3cd; }
+  .tabs { display: flex; gap: 5px; margin-bottom: 15px; }
+  .tab { background: #e9ecef; border: none; padding: 10px 20px; border-radius: 6px 6px 0 0; cursor: pointer; }
+  .tab.active { background: white; font-weight: bold; }
+  .tab-content { display: none; }
+  .tab-content.active { display: block; }
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <h1>yoraito-recon</h1>
+    <p class="subtitle">Account reconciliation engine — match transactions across GL, bank, and subledger</p>
+  </header>
+
+  <section class="upload-section">
+    <div class="upload-box" id="box-a">
+      <h3>Source A (e.g., GL)</h3>
+      <select id="type-a">
+        <option value="gl">General Ledger</option>
+        <option value="bank">Bank Statement</option>
+        <option value="subledger">Subledger</option>
+        <option value="processor">Payment Processor</option>
+      </select>
+      <input type="file" id="file-a" accept=".csv,.xlsx">
+      <p class="file-name" id="name-a">No file selected</p>
+    </div>
+    <div class="upload-box" id="box-b">
+      <h3>Source B (e.g., Bank)</h3>
+      <select id="type-b">
+        <option value="bank">Bank Statement</option>
+        <option value="gl">General Ledger</option>
+        <option value="subledger">Subledger</option>
+        <option value="processor">Payment Processor</option>
+      </select>
+      <input type="file" id="file-b" accept=".csv,.xlsx">
+      <p class="file-name" id="name-b">No file selected</p>
+    </div>
+  </section>
+
+  <div class="actions">
+    <button class="btn" id="btn-ingest" onclick="ingestBoth()">1. Ingest Both Sources</button>
+    <button class="btn btn-secondary" id="btn-match" onclick="runMatch()" disabled>2. Run Matching</button>
+  </div>
+
+  <div class="loading" id="loading">
+    <div class="spinner"></div>
+    <p id="loading-text">Processing...</p>
+  </div>
+
+  <section class="results" id="results">
+    <div class="summary-bar">
+      <div class="stat"><span class="stat-value" id="match-count">0</span><span class="stat-label">Matches</span></div>
+      <div class="stat"><span class="stat-value" id="unmatched-a">0</span><span class="stat-label">Unmatched A</span></div>
+      <div class="stat"><span class="stat-value" id="unmatched-b">0</span><span class="stat-label">Unmatched B</span></div>
+      <div class="stat"><span class="stat-value" id="exceptions">0</span><span class="stat-label">Exceptions</span></div>
+      <div class="stat"><span class="stat-value" id="match-rate">0%</span><span class="stat-label">Match Rate</span></div>
+    </div>
+
+    <div class="tabs">
+      <button class="tab active" data-tab="matches">Matches</button>
+      <button class="tab" data-tab="unmatched-a">Unmatched A</button>
+      <button class="tab" data-tab="unmatched-b">Unmatched B</button>
+      <button class="tab" data-tab="exceptions">Exceptions</button>
+    </div>
+
+    <div class="tab-content active" id="tab-matches">
+      <div class="section">
+        <h3>Matched Transactions</h3>
+        <table id="matches-table">
+          <thead><tr><th>Type</th><th>Confidence</th><th>Source A</th><th>Source B</th><th>Criteria</th></tr></thead>
+          <tbody id="matches-body"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="tab-content" id="tab-unmatched-a">
+      <div class="section">
+        <h3>Unmatched in Source A</h3>
+        <table>
+          <thead><tr><th>Date</th><th>Amount</th><th>Reference</th><th>Vendor</th></tr></thead>
+          <tbody id="unmatched-a-body"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="tab-content" id="tab-unmatched-b">
+      <div class="section">
+        <h3>Unmatched in Source B</h3>
+        <table>
+          <thead><tr><th>Date</th><th>Amount</th><th>Reference</th><th>Vendor</th></tr></thead>
+          <tbody id="unmatched-b-body"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="tab-content" id="tab-exceptions">
+      <div class="section">
+        <h3>Exceptions</h3>
+        <table>
+          <thead><tr><th>Type</th><th>Transaction</th><th>Reason</th><th>Suggested Match</th><th>Confidence</th><th>Status</th></tr></thead>
+          <tbody id="exceptions-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+  let sourceAId = null, sourceBId = null;
+
+  document.getElementById('file-a').addEventListener('change', e => {
+    document.getElementById('name-a').textContent = e.target.files[0]?.name || 'No file selected';
+  });
+  document.getElementById('file-b').addEventListener('change', e => {
+    document.getElementById('name-b').textContent = e.target.files[0]?.name || 'No file selected';
+  });
+
+  document.querySelectorAll('.tab').forEach(tab => {
+    tab.addEventListener('click', () => {
+      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      document.querySelectorAll('.tab-content').forEach(tc => tc.classList.remove('active'));
+      tab.classList.add('active');
+      document.getElementById('tab-' + tab.dataset.tab).classList.add('active');
+    });
+  });
+
+  async function ingestBoth() {
+    const fileA = document.getElementById('file-a').files[0];
+    const fileB = document.getElementById('file-b').files[0];
+    if (!fileA || !fileB) { alert('Select both files'); return; }
+
+    document.getElementById('loading').style.display = 'block';
+    document.getElementById('loading-text').textContent = 'Ingesting sources...';
+
+    try {
+      const fdA = new FormData();
+      fdA.append('file', fileA);
+      fdA.append('source_type', document.getElementById('type-a').value);
+      const resA = await fetch('/api/ingest', { method: 'POST', body: fdA });
+      if (!resA.ok) throw new Error((await resA.json()).detail);
+      const dataA = await resA.json();
+      sourceAId = dataA.source_id;
+
+      const fdB = new FormData();
+      fdB.append('file', fileB);
+      fdB.append('source_type', document.getElementById('type-b').value);
+      const resB = await fetch('/api/ingest', { method: 'POST', body: fdB });
+      if (!resB.ok) throw new Error((await resB.json()).detail);
+      const dataB = await resB.json();
+      sourceBId = dataB.source_id;
+
+      document.getElementById('loading').style.display = 'none';
+      document.getElementById('btn-match').disabled = false;
+      alert(`Ingested: ${dataA.source_name} (${dataA.record_count} records) and ${dataB.source_name} (${dataB.record_count} records)`);
+    } catch (e) {
+      document.getElementById('loading').style.display = 'none';
+      alert('Error: ' + e.message);
+    }
+  }
+
+  async function runMatch() {
+    document.getElementById('loading').style.display = 'block';
+    document.getElementById('loading-text').textContent = 'Running matching engine...';
+
+    try {
+      const res = await fetch('/api/match', { method: 'POST' });
+      if (!res.ok) throw new Error((await res.json()).detail);
+      const data = await res.json();
+
+      document.getElementById('match-count').textContent = data.matches;
+      document.getElementById('unmatched-a').textContent = data.unmatched_a;
+      document.getElementById('unmatched-b').textContent = data.unmatched_b;
+      document.getElementById('exceptions').textContent = data.exceptions;
+      document.getElementById('match-rate').textContent = data.match_rate + '%';
+
+      // Matches table
+      const mb = document.getElementById('matches-body');
+      mb.innerHTML = '';
+      data.match_details.forEach(m => {
+        const tr = document.createElement('tr');
+        tr.className = 'matched';
+        tr.innerHTML = `<td>${m.type}</td><td>${(m.confidence*100).toFixed(0)}%</td><td>${m.a}</td><td>${m.b}</td><td>${JSON.stringify(m.criteria)}</td>`;
+        mb.appendChild(tr);
+      });
+
+      // Unmatched A
+      const ua = document.getElementById('unmatched-a-body');
+      ua.innerHTML = '';
+      data.unmatched_a_list.forEach(t => {
+        const tr = document.createElement('tr');
+        tr.className = 'unmatched';
+        tr.innerHTML = `<td>${t.date}</td><td>${t.amount}</td><td>${t.ref}</td><td>${t.vendor}</td>`;
+        ua.appendChild(tr);
+      });
+
+      // Unmatched B
+      const ub = document.getElementById('unmatched-b-body');
+      ub.innerHTML = '';
+      data.unmatched_b_list.forEach(t => {
+        const tr = document.createElement('tr');
+        tr.className = 'unmatched';
+        tr.innerHTML = `<td>${t.date}</td><td>${t.amount}</td><td>${t.ref}</td><td>${t.vendor}</td>`;
+        ub.appendChild(tr);
+      });
+
+      // Exceptions
+      const eb = document.getElementById('exceptions-body');
+      eb.innerHTML = '';
+      data.exceptions_list.forEach(e => {
+        const tr = document.createElement('tr');
+        tr.className = 'exception';
+        tr.innerHTML = `<td>${e.type}</td><td>${e.txn}</td><td>${e.reason}</td><td>${e.suggested || '-'}</td><td>${e.confidence ? (e.confidence*100).toFixed(0)+'%' : '-'}</td><td>${e.status}</td>`;
+        eb.appendChild(tr);
+      });
+
+      document.getElementById('results').style.display = 'block';
+      document.getElementById('loading').style.display = 'none';
+    } catch (e) {
+      document.getElementById('loading').style.display = 'none';
+      alert('Error: ' + e.message);
+    }
+  }
+</script>
+</body>
+</html>
