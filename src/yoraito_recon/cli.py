@@ -47,6 +47,21 @@ def main(argv=None):
     sm = sub.add_parser("summary", help="Show reconciliation summary")
     sm.add_argument("--db", default=None)
 
+    # report
+    rep = sub.add_parser("report", help="Generate reconciliation report")
+    rep.add_argument("--db", default=None)
+    rep.add_argument("--out", default=None, help="Output file path")
+
+    # evidence
+    ev = sub.add_parser("evidence", help="Export evidence pack (JSON + ZIP)")
+    ev.add_argument("--db", default=None)
+    ev.add_argument("--out", default="evidence", help="Output file path (without extension)")
+
+    # coa-suggest
+    coa = sub.add_parser("coa-suggest", help="Suggest COA mappings")
+    coa.add_argument("file_a", help="Source A accounts (CSV)")
+    coa.add_argument("file_b", help="Source B accounts (CSV)")
+
     # web
     web = sub.add_parser("web", help="Start web app")
     web.add_argument("--port", default="17843")
@@ -145,6 +160,38 @@ def main(argv=None):
             print(f"  - {s['name']} ({s['type']}, {s['record_count']} records)")
         print(f"Matches: {len(matches)}")
         print(f"Exceptions: {len(exceptions)} (open: {sum(1 for e in exceptions if e['status'] == 'open')})")
+
+    elif args.cmd == "report":
+        from .evidence import generate_report
+        store = ReconStore(args.db)
+        report = generate_report(store)
+        store.close()
+        if args.out:
+            Path(args.out).write_text(report, encoding="utf-8")
+            print(f"Report written to {args.out}")
+        else:
+            print(report)
+
+    elif args.cmd == "evidence":
+        from .evidence import generate_evidence_pack
+        store = ReconStore(args.db)
+        zip_path = generate_evidence_pack(store, args.out)
+        store.close()
+        print(f"Evidence pack exported to {zip_path}")
+
+    elif args.cmd == "coa-suggest":
+        import csv
+        def read_accounts(path):
+            with open(path, "r", encoding="utf-8-sig") as f:
+                reader = csv.reader(f)
+                return [row[0].strip() for row in reader if row]
+        accts_a = read_accounts(args.file_a)
+        accts_b = read_accounts(args.file_b)
+        from .coa import suggest_mapping
+        suggestions = suggest_mapping(accts_a, accts_b)
+        print(f"COA Mapping Suggestions ({len(suggestions)}):")
+        for s in suggestions:
+            print(f"  {s['source_a']} -> {s['source_b']} (confidence: {s['confidence']}, reason: {s['reason']})")
 
     elif args.cmd == "web":
         import os

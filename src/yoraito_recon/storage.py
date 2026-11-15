@@ -76,13 +76,14 @@ class ReconStore:
         """)
 
     def save_source(self, source: Source):
+        imported_at = source.imported_at if source.imported_at else None
         self.conn.execute("""
             INSERT INTO sources (id, name, type, file_path, record_count, imported_at)
             VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT (id) DO UPDATE SET
                 name = ?, type = ?, file_path = ?, record_count = ?, imported_at = ?
-        """, [source.id, source.name, source.type.value, source.file_path, source.record_count, source.imported_at,
-              source.name, source.type.value, source.file_path, source.record_count, source.imported_at])
+        """, [source.id, source.name, source.type.value, source.file_path, source.record_count, imported_at,
+              source.name, source.type.value, source.file_path, source.record_count, imported_at])
 
     def save_transactions(self, transactions: list[Transaction]):
         for t in transactions:

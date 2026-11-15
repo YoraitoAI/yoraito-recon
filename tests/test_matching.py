@@ -113,3 +113,24 @@ def test_exact_match_date_tolerance():
 
     matches2, ua2, ub2 = exact_match(txns_a, txns_b, date_tolerance_days=1)
     assert len(matches2) == 0
+
+
+# ---- COA mapping tests ----
+
+def test_coa_suggest():
+    from yoraito_recon.coa import suggest_mapping
+    accts_a = ["Cash", "Accounts Receivable", "Revenue"]
+    accts_b = ["Cash and Equivalents", "AR", "Sales Revenue"]
+    suggestions = suggest_mapping(accts_a, accts_b)
+    assert len(suggestions) >= 1
+    # Cash should match
+    cash_match = [s for s in suggestions if s["source_a"] == "Cash"]
+    assert len(cash_match) == 1
+    assert cash_match[0]["source_b"] == "Cash and Equivalents"
+
+
+def test_coa_create_mapping():
+    from yoraito_recon.coa import create_mapping
+    m = create_mapping("Cash", "Cash and Equiv", "1000 - Cash")
+    assert m.source_a_account == "Cash"
+    assert m.unified_account == "1000 - Cash"
