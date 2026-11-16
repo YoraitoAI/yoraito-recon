@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime
-from decimal import Decimal
-from typing import Any, Optional
 from enum import Enum
 
 
@@ -20,6 +17,7 @@ class MatchType(str, Enum):
     EXACT = "exact"
     FUZZY = "fuzzy"
     PARTIAL = "partial"
+    # Reserved for future use; the engine does not currently emit these.
     COMBINATION = "combination"
     RULE = "rule"
 
@@ -51,13 +49,17 @@ class Source:
     file_path: str | None = None
     record_count: int = 0
     imported_at: str = ""
+    # field -> header actually used to read the file (not persisted; informational)
+    column_mapping: dict = field(default_factory=dict)
+    # data-quality notes produced while parsing (not persisted)
+    warnings: list = field(default_factory=list)
 
 
 @dataclass
 class Transaction:
     id: str
     source_id: str
-    date: str  # ISO date string
+    date: str  # ISO date string (YYYY-MM-DD) once normalised by the parser
     amount: float
     reference: str = ""
     vendor: str = ""
@@ -94,10 +96,9 @@ class MatchGroup:
     def transaction_ids(self) -> list[str]:
         return [m.transaction_id for m in self.members]
 
-    @property
-    def is_full_match(self) -> bool:
-        """True if the match spans all provided sources."""
-        return len(set(self.source_ids)) == len(set(self.source_ids))  # placeholder, set properly by caller
+    def is_full_match(self, total_sources: int) -> bool:
+        """True if the group has a member from every one of ``total_sources`` sources."""
+        return len(set(self.source_ids)) >= total_sources
 
 
 @dataclass

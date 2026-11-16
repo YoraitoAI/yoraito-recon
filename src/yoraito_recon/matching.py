@@ -1,31 +1,35 @@
 """N-way matching engine for yoraito-recon.
 
 Supports reconciliation across any number of sources (2-way, 3-way, 4-way, N-way).
-A transaction can appear in multiple sources. Full match = appears in all sources.
+A transaction can appear in multiple sources.
 
-Phases:
-1. Exact match (shared reference/invoice number) — across N sources
-2. Fuzzy match (amount + date + vendor, configurable tolerance) — across N sources
-3. Partial payment handling (one payment → multiple invoices) — across N sources
-4. Combination matching (multiple small → one large) — across N sources
-5. Rule-based matching (user-defined rules) — across N sources
+Phases (each runs only on what earlier phases left unmatched):
+1. Exact   - shared reference/invoice number + amount + date within tolerance.
+2. Fuzzy   - amount + date within tolerance + similar vendor/description.
+3. Partial - one transaction equals the sum of several in another source
+             (one payment -> many invoices, or many payments -> one invoice).
+
+``MatchType.COMBINATION`` and ``MatchType.RULE`` exist in the model but are not produced.
 """
 
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timedelta
-from typing import Any
+from datetime import datetime
 
 from .models import (
-    Transaction, MatchGroup, MatchGroupMember, MatchType, MatchStatus,
-    Exception_, ExceptionType, ExceptionStatus,
+    Transaction, MatchGroup, MatchGroupMember, MatchType,
+    Exception_, ExceptionType,
 )
 
 # Default tolerances
 DEFAULT_AMOUNT_TOLERANCE = 0.01
 DEFAULT_DATE_TOLERANCE_DAYS = 3
 DEFAULT_VENDOR_SIMILARITY = 0.8
+
+# Bounds for the partial-payment subset search (keeps worst case predictable).
+MAX_PARTIAL_CANDIDATES = 25
+MAX_PARTIAL_SIZE = 6
 
 
 def _normalize_ref(ref: str) -> str:
@@ -63,97 +67,82 @@ def _vendor_similarity(vendor_a: str, vendor_b: str) -> float:
     return len(intersection) / len(union) if union else 0.0
 
 
-def _gen_id() -> str:
-    return str(uuid.uuid4())[:8]
-
-
 def _group_id() -> str:
-    return f"mg_{str(uuid.uuid4())[:8]}"
+    return f"mg_{uuid.uuid4().hex[:8]}"
 
+
+def _member(t: Transaction) -> MatchGroupMember:
+    return MatchGroupMember(transaction_id=t.id, source_id=t.source_id)
+
+
+def _unmatched(sources: list[list[Transaction]], used_ids: list[set[str]]) -> dict[str, list[Transaction]]:
+    return {f"source_{i}": [t for t in txns if t.id not in used_ids[i]] for i, txns in enumerate(sources)}
+
+
+# --------------------------------------------------------------------------
+# Phase 1: exact
+# --------------------------------------------------------------------------
 
 def exact_match_nway(
     sources: list[list[Transaction]],
     amount_tolerance: float = DEFAULT_AMOUNT_TOLERANCE,
     date_tolerance_days: int = DEFAULT_DATE_TOLERANCE_DAYS,
+    used_ids: list[set[str]] | None = None,
 ) -> tuple[list[MatchGroup], dict[str, list[Transaction]]]:
-    """Phase 1: Exact match on shared reference/invoice number across N sources.
+    """Phase 1: match on a shared (normalised) reference, then confirm amount and date.
 
-    Finds transactions with the same normalized reference across sources.
-    A match group is created when 2+ transactions share a reference and match on amount/date.
-
-    Returns: (match_groups, remaining_unmatched_per_source)
+    A group is created when 2 or more sources hold a transaction with the same reference
+    whose amounts and dates agree. In a 3-way run a group may span only 2 of the 3 sources.
     """
     num_sources = len(sources)
-    match_groups = []
-    used = [set() for _ in range(num_sources)]  # used transaction IDs per source
+    if used_ids is None:
+        used_ids = [set() for _ in range(num_sources)]
+    match_groups: list[MatchGroup] = []
 
-    # Index each source by normalized reference
-    ref_indices = []
-    for src_txns in sources:
-        idx = {}
+    ref_indices: list[dict[str, list[Transaction]]] = []
+    for i, src_txns in enumerate(sources):
+        idx: dict[str, list[Transaction]] = {}
         for t in src_txns:
-            if t.reference:
-                key = _normalize_ref(t.reference)
-                idx.setdefault(key, []).append(t)
+            if t.reference and t.id not in used_ids[i]:
+                idx.setdefault(_normalize_ref(t.reference), []).append(t)
         ref_indices.append(idx)
 
-    # Find references that appear in 2+ sources
-    all_refs = set()
-    for idx in ref_indices:
-        all_refs.update(idx.keys())
+    all_refs = sorted({k for idx in ref_indices for k in idx if k})
 
     for ref_key in all_refs:
-        # Find which sources have this reference
-        matching_sources = []
-        for i, idx in enumerate(ref_indices):
-            if ref_key in idx:
-                matching_sources.append(i)
-
-        if len(matching_sources) < 2:
+        holders = [i for i, idx in enumerate(ref_indices) if ref_key in idx]
+        if len(holders) < 2:
             continue
+        for pos, a in enumerate(holders):
+            for t_a in ref_indices[a][ref_key]:
+                if t_a.id in used_ids[a]:
+                    continue
+                picked = [(a, t_a)]
+                for b in holders[pos + 1:]:
+                    for t_b in ref_indices[b][ref_key]:
+                        if t_b.id in used_ids[b]:
+                            continue
+                        if abs(t_a.amount - t_b.amount) <= amount_tolerance and \
+                           _date_diff_days(t_a.date, t_b.date) <= date_tolerance_days:
+                            picked.append((b, t_b))
+                            break
+                if len(picked) >= 2:
+                    for idx_, t in picked:
+                        used_ids[idx_].add(t.id)
+                    match_groups.append(MatchGroup(
+                        id=_group_id(),
+                        match_type=MatchType.EXACT,
+                        confidence=1.0,
+                        match_criteria={"reference": True, "amount": True, "date": True},
+                        members=[_member(t) for _, t in picked],
+                    ))
 
-        # Try to match transactions across sources
-        # For each transaction in the first source with this ref, find matches in others
-        for t0 in ref_indices[matching_sources[0]][ref_key]:
-            if t0.id in used[matching_sources[0]]:
-                continue
+    return match_groups, _unmatched(sources, used_ids)
 
-            # Try to find matching transactions in other sources
-            group_members = [MatchGroupMember(transaction_id=t0.id, source_id=t0.source_id)]
-            all_match = True
-            for src_idx in matching_sources[1:]:
-                found = False
-                for t_b in ref_indices[src_idx][ref_key]:
-                    if t_b.id in used[src_idx]:
-                        continue
-                    if abs(t0.amount - t_b.amount) <= amount_tolerance and \
-                       _date_diff_days(t0.date, t_b.date) <= date_tolerance_days:
-                        group_members.append(MatchGroupMember(transaction_id=t_b.id, source_id=t_b.source_id))
-                        used[src_idx].add(t_b.id)
-                        found = True
-                        break
-                if not found:
-                    all_match = False
-                    break
 
-            if all_match and len(group_members) >= 2:
-                used[matching_sources[0]].add(t0.id)
-                mg = MatchGroup(
-                    id=_group_id(),
-                    match_type=MatchType.EXACT,
-                    confidence=1.0,
-                    match_criteria={"reference": True, "amount": True, "date": True},
-                    members=group_members,
-                )
-                match_groups.append(mg)
-
-    # Unmatched per source
-    unmatched = {}
-    for i, src_txns in enumerate(sources):
-        unmatched[f"source_{i}"] = [t for t in src_txns if t.id not in used[i]]
-
-    return match_groups, unmatched
-
+# --------------------------------------------------------------------------
+# Phase 2: fuzzy
+# --------------------------------------------------------------------------
 
 def fuzzy_match_nway(
     sources: list[list[Transaction]],
@@ -162,69 +151,87 @@ def fuzzy_match_nway(
     vendor_similarity_threshold: float = DEFAULT_VENDOR_SIMILARITY,
     used_ids: list[set[str]] | None = None,
 ) -> tuple[list[MatchGroup], dict[str, list[Transaction]]]:
-    """Phase 2: Fuzzy match on amount + date + vendor across N sources.
+    """Phase 2: amount within tolerance, date within tolerance, vendor similarity >= threshold.
 
-    Matches transactions where amounts match, dates are within tolerance,
-    and vendor similarity >= threshold.
+    Group confidence is the mean of the per-source best-candidate scores.
     """
     num_sources = len(sources)
     if used_ids is None:
         used_ids = [set() for _ in range(num_sources)]
+    match_groups: list[MatchGroup] = []
 
-    match_groups = []
-
-    # For each source as the "anchor", try to find matches in other sources
     for anchor_idx in range(num_sources):
-        anchor_txns = [t for t in sources[anchor_idx] if t.id not in used_ids[anchor_idx]]
-        for t_a in anchor_txns:
-            group_members = [MatchGroupMember(transaction_id=t_a.id, source_id=t_a.source_id)]
-            other_sources_found = 0
+        for t_a in [t for t in sources[anchor_idx] if t.id not in used_ids[anchor_idx]]:
+            members = [_member(t_a)]
+            scores: list[float] = []
 
             for other_idx in range(num_sources):
                 if other_idx == anchor_idx:
                     continue
-                other_txns = [t for t in sources[other_idx] if t.id not in used_ids[other_idx]]
-
-                best_match = None
-                best_score = 0.0
-                for t_b in other_txns:
+                best, best_score = None, 0.0
+                for t_b in sources[other_idx]:
+                    if t_b.id in used_ids[other_idx]:
+                        continue
                     if abs(t_a.amount - t_b.amount) > amount_tolerance:
                         continue
-                    if _date_diff_days(t_a.date, t_b.date) > date_tolerance_days:
+                    days = _date_diff_days(t_a.date, t_b.date)
+                    if days > date_tolerance_days:
                         continue
                     vendor_sim = _vendor_similarity(t_a.vendor, t_b.vendor)
                     if vendor_sim < vendor_similarity_threshold:
                         continue
+                    date_score = 1.0 - (days / max(date_tolerance_days, 1))
+                    score = date_score * 0.3 + 0.4 + vendor_sim * 0.3
+                    if score > best_score:
+                        best, best_score = t_b, score
+                if best is not None:
+                    members.append(_member(best))
+                    used_ids[other_idx].add(best.id)
+                    scores.append(best_score)
 
-                    date_score = 1.0 - (_date_diff_days(t_a.date, t_b.date) / max(date_tolerance_days, 1))
-                    confidence = (date_score * 0.3 + 0.4 + vendor_sim * 0.3)
-
-                    if confidence > best_score:
-                        best_score = confidence
-                        best_match = t_b
-
-                if best_match:
-                    group_members.append(MatchGroupMember(transaction_id=best_match.id, source_id=best_match.source_id))
-                    used_ids[other_idx].add(best_match.id)
-                    other_sources_found += 1
-
-            if other_sources_found >= 1:
+            if scores:
                 used_ids[anchor_idx].add(t_a.id)
-                mg = MatchGroup(
+                match_groups.append(MatchGroup(
                     id=_group_id(),
                     match_type=MatchType.FUZZY,
-                    confidence=round(best_score if other_sources_found > 0 else 0.5, 3),
+                    confidence=round(sum(scores) / len(scores), 3),
                     match_criteria={"amount": True, "date": True, "vendor": True},
-                    members=group_members,
-                )
-                match_groups.append(mg)
+                    members=members,
+                ))
 
-    # Unmatched per source
-    unmatched = {}
-    for i, src_txns in enumerate(sources):
-        unmatched[f"source_{i}"] = [t for t in src_txns if t.id not in used_ids[i]]
+    return match_groups, _unmatched(sources, used_ids)
 
-    return match_groups, unmatched
+
+# --------------------------------------------------------------------------
+# Phase 3: partial / many-to-one
+# --------------------------------------------------------------------------
+
+def _find_combination(target: float, candidates: list[Transaction], tolerance: float,
+                      max_size: int = MAX_PARTIAL_SIZE) -> list[Transaction] | None:
+    """Find 2..max_size candidates whose amounts sum to ``target`` (same sign) within tolerance.
+
+    Depth-first subset-sum over candidates sorted by size, with pruning. Deterministic.
+    """
+    want = abs(target)
+    cands = sorted((c for c in candidates if abs(c.amount) > tolerance), key=lambda c: -abs(c.amount))
+    chosen: list[Transaction] = []
+
+    def dfs(start: int, remaining: float) -> bool:
+        if abs(remaining) <= tolerance:
+            return len(chosen) >= 2
+        if len(chosen) >= max_size:
+            return False
+        for i in range(start, len(cands)):
+            amount = abs(cands[i].amount)
+            if amount > remaining + tolerance:
+                continue
+            chosen.append(cands[i])
+            if dfs(i + 1, remaining - amount):
+                return True
+            chosen.pop()
+        return False
+
+    return list(chosen) if dfs(0, want) else None
 
 
 def partial_match_nway(
@@ -233,60 +240,52 @@ def partial_match_nway(
     date_tolerance_days: int = DEFAULT_DATE_TOLERANCE_DAYS,
     used_ids: list[set[str]] | None = None,
 ) -> tuple[list[MatchGroup], dict[str, list[Transaction]]]:
-    """Phase 3: Partial payment handling across N sources.
+    """Phase 3: one transaction equals the sum of 2+ transactions in another source.
 
-    One transaction in one source can match multiple in another.
+    Runs in both directions (anchor/other pairs are ordered), so it covers one payment ->
+    many invoices and many payments -> one invoice.
     """
     num_sources = len(sources)
     if used_ids is None:
         used_ids = [set() for _ in range(num_sources)]
+    match_groups: list[MatchGroup] = []
 
-    match_groups = []
-
-    # Try: one transaction in source 0 matches multiple in source 1
     for anchor_idx in range(num_sources):
         for other_idx in range(num_sources):
             if other_idx == anchor_idx:
                 continue
+            for t_anchor in [t for t in sources[anchor_idx] if t.id not in used_ids[anchor_idx]]:
+                if t_anchor.id in used_ids[anchor_idx]:
+                    continue
+                sign = 1 if t_anchor.amount >= 0 else -1
+                pool = [
+                    t for t in sources[other_idx]
+                    if t.id not in used_ids[other_idx]
+                    and (1 if t.amount >= 0 else -1) == sign
+                    and abs(t.amount) <= abs(t_anchor.amount) + amount_tolerance
+                    and _date_diff_days(t_anchor.date, t.date) <= date_tolerance_days
+                ]
+                pool.sort(key=lambda t: (_date_diff_days(t_anchor.date, t.date), t.id))
+                combo = _find_combination(t_anchor.amount, pool[:MAX_PARTIAL_CANDIDATES], amount_tolerance)
+                if not combo:
+                    continue
+                used_ids[anchor_idx].add(t_anchor.id)
+                for t in combo:
+                    used_ids[other_idx].add(t.id)
+                match_groups.append(MatchGroup(
+                    id=_group_id(),
+                    match_type=MatchType.PARTIAL,
+                    confidence=0.85,
+                    match_criteria={"partial": True, "amount": True, "date": True},
+                    members=[_member(t_anchor)] + [_member(t) for t in combo],
+                ))
 
-            anchor_txns = [t for t in sources[anchor_idx] if t.id not in used_ids[anchor_idx]]
-            other_txns = [t for t in sources[other_idx] if t.id not in used_ids[other_idx]]
+    return match_groups, _unmatched(sources, used_ids)
 
-            for t_anchor in anchor_txns:
-                remaining = t_anchor.amount
-                combo = []
-                for t_other in other_txns:
-                    if t_other.id in used_ids[other_idx]:
-                        continue
-                    if _date_diff_days(t_anchor.date, t_other.date) > date_tolerance_days:
-                        continue
-                    if t_other.amount <= remaining + amount_tolerance:
-                        combo.append(t_other)
-                        remaining -= t_other.amount
-                        if abs(remaining) <= amount_tolerance:
-                            break
 
-                if combo and abs(remaining) <= amount_tolerance and len(combo) > 1:
-                    members = [MatchGroupMember(transaction_id=t_anchor.id, source_id=t_anchor.source_id)]
-                    for t_other in combo:
-                        members.append(MatchGroupMember(transaction_id=t_other.id, source_id=t_other.source_id))
-                        used_ids[other_idx].add(t_other.id)
-                    used_ids[anchor_idx].add(t_anchor.id)
-                    mg = MatchGroup(
-                        id=_group_id(),
-                        match_type=MatchType.PARTIAL,
-                        confidence=0.85,
-                        match_criteria={"partial": True, "amount": True, "date": True},
-                        members=members,
-                    )
-                    match_groups.append(mg)
-
-    unmatched = {}
-    for i, src_txns in enumerate(sources):
-        unmatched[f"source_{i}"] = [t for t in src_txns if t.id not in used_ids[i]]
-
-    return match_groups, unmatched
-
+# --------------------------------------------------------------------------
+# Orchestration
+# --------------------------------------------------------------------------
 
 def run_matching_nway(
     sources: list[list[Transaction]],
@@ -296,125 +295,89 @@ def run_matching_nway(
 ) -> tuple[list[MatchGroup], dict[str, list[Transaction]]]:
     """Run all matching phases across N sources.
 
-    Returns: (all_match_groups, unmatched_per_source)
+    Returns: (all_match_groups, unmatched_per_source) where the unmatched dict is keyed
+    ``source_0``, ``source_1`` ... in the order the sources were passed.
     """
-    used_ids = [set() for _ in range(len(sources))]
-    all_groups = []
+    used_ids: list[set[str]] = [set() for _ in range(len(sources))]
+    all_groups: list[MatchGroup] = []
 
-    # Phase 1: Exact
-    groups, unmatched = exact_match_nway(sources, amount_tolerance, date_tolerance_days)
+    groups, _ = exact_match_nway(sources, amount_tolerance, date_tolerance_days, used_ids)
     all_groups.extend(groups)
-    for i in range(len(sources)):
-        for t in unmatched.get(f"source_{i}", []):
-            pass  # track used
-    # Update used_ids from exact matches
-    for g in groups:
-        for m in g.members:
-            for i, src_txns in enumerate(sources):
-                for t in src_txns:
-                    if t.id == m.transaction_id:
-                        used_ids[i].add(t.id)
-
-    # Phase 2: Fuzzy (on remaining)
-    groups, unmatched = fuzzy_match_nway(
-        sources, amount_tolerance, date_tolerance_days, vendor_similarity_threshold, used_ids
-    )
+    groups, _ = fuzzy_match_nway(sources, amount_tolerance, date_tolerance_days,
+                                 vendor_similarity_threshold, used_ids)
     all_groups.extend(groups)
-    for g in groups:
-        for m in g.members:
-            for i, src_txns in enumerate(sources):
-                for t in src_txns:
-                    if t.id == m.transaction_id:
-                        used_ids[i].add(t.id)
-
-    # Phase 3: Partial (on remaining)
-    groups, unmatched = partial_match_nway(sources, amount_tolerance, date_tolerance_days, used_ids)
+    groups, _ = partial_match_nway(sources, amount_tolerance, date_tolerance_days, used_ids)
     all_groups.extend(groups)
-    for g in groups:
-        for m in g.members:
-            for i, src_txns in enumerate(sources):
-                for t in src_txns:
-                    if t.id == m.transaction_id:
-                        used_ids[i].add(t.id)
 
-    # Final unmatched
-    final_unmatched = {}
-    for i, src_txns in enumerate(sources):
-        final_unmatched[f"source_{i}"] = [t for t in src_txns if t.id not in used_ids[i]]
-
-    return all_groups, final_unmatched
+    return all_groups, _unmatched(sources, used_ids)
 
 
 def generate_exceptions_nway(
     sources: list[list[Transaction]],
     unmatched: dict[str, list[Transaction]],
     all_groups: list[MatchGroup],
+    amount_tolerance: float = DEFAULT_AMOUNT_TOLERANCE,
+    date_tolerance_days: int = DEFAULT_DATE_TOLERANCE_DAYS,
+    vendor_similarity_threshold: float = DEFAULT_VENDOR_SIMILARITY,
 ) -> list[Exception_]:
-    """Generate exceptions for unmatched items across N sources."""
-    exceptions = []
-    matched_ids = set()
-    for g in all_groups:
-        for m in g.members:
-            matched_ids.add(m.transaction_id)
+    """Create one exception per unmatched transaction, with the best near-miss as a suggestion.
 
-    for i, src_txns in enumerate(sources):
+    Exception ids are derived from the transaction id (``exc_<txn id>``) so re-running the
+    matcher yields the same id for the same leftover item.
+    """
+    matched_ids = {m.transaction_id for g in all_groups for m in g.members}
+    exceptions: list[Exception_] = []
+
+    for i, _ in enumerate(sources):
         for t in unmatched.get(f"source_{i}", []):
-            # Find best suggested match across all other sources
-            best_suggestion = None
-            best_confidence = 0.0
+            best, best_conf = None, 0.0
             for j, other_txns in enumerate(sources):
                 if j == i:
                     continue
-                for t_other in other_txns:
-                    if t_other.id in matched_ids:
+                for o in other_txns:
+                    if o.id in matched_ids:
                         continue
-                    if abs(t.amount - t_other.amount) < 1.0:
-                        conf = 0.5
-                        if _date_diff_days(t.date, t_other.date) <= 7:
-                            conf += 0.2
-                        if _vendor_similarity(t.vendor, t_other.vendor) > 0.5:
-                            conf += 0.2
-                        if conf > best_confidence:
-                            best_confidence = conf
-                            best_suggestion = t_other.id
+                    diff = abs(t.amount - o.amount)
+                    if diff > max(1.0, 0.01 * abs(t.amount)):
+                        continue
+                    conf = 0.5 if diff <= amount_tolerance else 0.3
+                    if _date_diff_days(t.date, o.date) <= 7:
+                        conf += 0.2
+                    if _vendor_similarity(t.vendor, o.vendor) > 0.5:
+                        conf += 0.2
+                    if conf > best_conf:
+                        best, best_conf = o, conf
 
-            exc = Exception_(
-                id=_gen_id(),
+            label = t.reference or t.id
+            where = f"{t.amount:,.2f} on {t.date or 'unknown date'}"
+            exc_type = ExceptionType.UNMATCHED
+            reason = f"No counterpart found for {label} ({where}) in {t.source_id}."
+            if best is not None:
+                diff = abs(t.amount - best.amount)
+                days = _date_diff_days(t.date, best.date)
+                other_label = best.reference or best.id
+                if diff > amount_tolerance:
+                    exc_type = ExceptionType.AMOUNT_MISMATCH
+                    reason = (f"{label} ({where}) is close to {other_label} in {best.source_id} "
+                              f"but the amounts differ by {diff:,.2f}.")
+                elif days > date_tolerance_days:
+                    exc_type = ExceptionType.DATE_MISMATCH
+                    shown = f"{days} days" if days < 9999 else "an unknown number of days"
+                    reason = (f"{label} ({where}) has the same amount as {other_label} in {best.source_id} "
+                              f"but the dates are {shown} apart (tolerance {date_tolerance_days}).")
+                elif _vendor_similarity(t.vendor, best.vendor) < vendor_similarity_threshold:
+                    exc_type = ExceptionType.VENDOR_MISMATCH
+                    reason = (f"{label} ({where}) matches {other_label} in {best.source_id} on amount and date "
+                              f"but the names differ ('{t.vendor}' vs '{best.vendor}').")
+
+            exceptions.append(Exception_(
+                id=f"exc_{t.id}",
                 transaction_id=t.id,
                 source_id=t.source_id,
-                type=ExceptionType.UNMATCHED,
-                suggested_matches=[best_suggestion] if best_suggestion else [],
-                confidence=best_confidence if best_suggestion else None,
-                reason=f"Transaction {t.reference or t.id} in source {i} not matched",
-            )
-            exceptions.append(exc)
+                type=exc_type,
+                suggested_matches=[best.id] if best else [],
+                confidence=round(best_conf, 2) if best else None,
+                reason=reason,
+            ))
 
     return exceptions
-
-
-# Keep backward-compatible aliases
-def run_matching(transactions_a, transactions_b, **kwargs):
-    """Backward-compatible 2-way matching."""
-    sources = [transactions_a, transactions_b]
-    groups, unmatched = run_matching_nway(sources, **kwargs)
-    # Convert to old format
-    matches = []
-    for g in groups:
-        if len(g.members) >= 2:
-            matches.append(type('Match', (), {
-                'id': g.id, 'source_a_id': g.members[0].transaction_id,
-                'source_b_id': g.members[1].transaction_id,
-                'match_type': g.match_type, 'confidence': g.confidence,
-                'match_criteria': g.match_criteria, 'status': g.status,
-            })())
-    ua = unmatched.get("source_0", [])
-    ub = unmatched.get("source_1", [])
-    return matches, ua, ub
-
-
-def generate_exceptions(transactions_a, transactions_b, unmatched_a, unmatched_b, all_matches, **kwargs):
-    """Backward-compatible exception generation."""
-    sources = [transactions_a, transactions_b]
-    unmatched = {"source_0": unmatched_a, "source_1": unmatched_b}
-    groups = []
-    return generate_exceptions_nway(sources, unmatched, groups)

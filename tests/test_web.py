@@ -1,74 +1,186 @@
-"""Tests for yoraito-recon web app."""
+"""Tests for yoraito-recon web app (each test runs against its own empty database)."""
 
-import sys
+import io
+import json
+import zipfile
 from pathlib import Path
 
-sys.path.insert(0, "src")
-
 from fastapi.testclient import TestClient
+
 from yoraito_recon.web.app import app
+from conftest import GL_CSV, BANK_CSV
 
 client = TestClient(app)
 
 
+def upload(name, content, source_type="gl", source_name="", **extra):
+    return client.post("/api/ingest", data={"source_type": source_type, "source_name": source_name, **extra},
+                       files={"file": (name, io.BytesIO(content.encode()), "text/csv")})
+
+
+def seed():
+    assert upload("gl.csv", GL_CSV, "gl", "GL").status_code == 200
+    assert upload("bank.csv", BANK_CSV, "bank", "Bank").status_code == 200
+
+
 def test_health():
     response = client.get("/api/health")
-    assert response.status_code == 200
-    data = response.json()
-    assert data["status"] == "ok"
+    assert response.status_code == 200 and response.json()["status"] == "ok"
 
 
-def test_index_page():
+def test_index_page_is_the_new_ui():
     response = client.get("/")
     assert response.status_code == 200
     assert "yoraito-recon" in response.text
+    assert "/api/results" in response.text and "/api/exceptions/" in response.text
 
 
-def test_ingest_and_match(tmp_path):
-    import io
-    csv_a = "Date,Amount,Reference,Vendor\n2026-01-15,1000.00,INV-001,Acme\n"
-    csv_b = "Date,Amount,Reference,Vendor\n2026-01-15,1000.00,INV-001,Acme\n"
-    path_a = tmp_path / "a.csv"
-    path_b = tmp_path / "b.csv"
-    path_a.write_text(csv_a)
-    path_b.write_text(csv_b)
+def test_ingest_and_match():
+    a = upload("a.csv", "Date,Amount,Reference,Vendor\n2026-01-15,1000.00,INV-001,Acme\n", "gl", "GL")
+    assert a.status_code == 200
+    body = a.json()
+    assert body["record_count"] == 1 and body["columns"]["vendor"] == "Vendor" and body["warnings"] == []
+    assert upload("b.csv", "Date,Amount,Reference,Vendor\n2026-01-15,1000.00,INV-001,Acme\n", "bank", "Bank").status_code == 200
+    res = client.post("/api/match")
+    assert res.status_code == 200
+    s = res.json()["summary"]
+    assert s["match_groups"] == 1 and s["match_rate"] == 100.0
 
-    with open(path_a, "rb") as fa:
-        res_a = client.post("/api/ingest", data={"source_type": "gl", "source_name": "GL"},
-                            files={"file": ("a.csv", fa, "text/csv")})
-    assert res_a.status_code == 200
-    data_a = res_a.json()
-    assert data_a["record_count"] == 1
 
-    with open(path_b, "rb") as fb:
-        res_b = client.post("/api/ingest", data={"source_type": "bank", "source_name": "Bank"},
-                            files={"file": ("b.csv", fb, "text/csv")})
-    assert res_b.status_code == 200
+def test_results_shape_is_what_the_ui_reads():
+    """The UI (index.html) reads exactly these keys; this pins the API/UI contract."""
+    seed()
+    r = client.post("/api/match").json()
+    assert set(r) == {"sources", "summary", "match_groups", "unmatched", "exceptions"}
+    for key in ("has_run", "stale", "sources", "total_transactions", "match_groups", "matched_transactions",
+                "unmatched_transactions", "exceptions", "open_exceptions", "match_rate"):
+        assert key in r["summary"]
+    g = r["match_groups"][0]
+    assert {"id", "type", "confidence", "criteria", "members"} <= set(g)
+    assert {"source_name", "date", "amount", "reference", "vendor"} <= set(g["members"][0])
+    e = r["exceptions"][0]
+    assert {"id", "type", "status", "reason", "confidence", "transaction", "suggested", "resolution",
+            "resolved_by", "ai_explanation"} <= set(e)
+    assert set(r["unmatched"]) == {s["id"] for s in r["sources"]}
+    assert client.get("/api/results").json()["summary"] == r["summary"]
 
-    res_match = client.post("/api/match")
-    assert res_match.status_code == 200
-    data = res_match.json()
-    assert data["match_groups"] >= 1
-    assert data["match_rate"] == 100.0
+
+def test_match_needs_two_sources():
+    upload("gl.csv", GL_CSV)
+    res = client.post("/api/match")
+    assert res.status_code == 400 and "at least 2" in res.json()["detail"]
+
+
+def test_exception_resolve_dismiss_reopen_and_persist_across_rematch():
+    seed()
+    exc_id = client.post("/api/match").json()["exceptions"][0]["id"]
+    r = client.post(f"/api/exceptions/{exc_id}/resolve", data={"status": "resolved", "resolution": "paid by cheque"})
+    assert r.status_code == 200 and r.json()["status"] == "resolved"
+    results = client.get("/api/results").json()
+    assert results["summary"]["open_exceptions"] == 1
+    again = client.post("/api/match").json()
+    assert next(e for e in again["exceptions"] if e["id"] == exc_id)["status"] == "resolved"
+    assert client.post(f"/api/exceptions/{exc_id}/resolve", data={"status": "open"}).json()["status"] == "open"
+    assert client.post(f"/api/exceptions/{exc_id}/resolve", data={"status": "bogus"}).status_code == 400
+    assert client.post("/api/exceptions/nope/resolve", data={"status": "resolved"}).status_code == 400
+
+
+def test_explain_without_ai():
+    seed()
+    exc_id = client.post("/api/match").json()["exceptions"][0]["id"]
+    r = client.post(f"/api/exceptions/{exc_id}/explain")
+    assert r.status_code == 200 and r.json()["ai_used"] is False
+    assert client.post("/api/exceptions/nope/explain").status_code == 400
+
+
+def test_sources_listing_and_delete_clears_results():
+    seed()
+    client.post("/api/match")
+    sources = client.get("/api/sources").json()["sources"]
+    assert len(sources) == 2
+    assert client.delete(f"/api/sources/{sources[0]['id']}").status_code == 200
+    r = client.get("/api/results").json()
+    assert len(r["sources"]) == 1 and r["summary"]["has_run"] is False
+    assert client.delete("/api/sources/does-not-exist").status_code == 404
+
+
+def test_stale_flag_when_a_source_is_added_after_matching():
+    seed()
+    client.post("/api/match")
+    upload("third.csv", "Date,Amount,Reference\n2026-10-01,1250.00,INV-1001\n", "subledger")
+    assert client.get("/api/results").json()["summary"]["stale"] is True
+
+
+def test_upload_filename_cannot_escape_scratch_directory():
+    res = upload("../../evil.csv", "Date,Amount\n2026-01-01,1.00\n")
+    assert res.status_code == 200
+    (src,) = client.get("/api/sources").json()["sources"]
+    assert src["name"] == "evil"
+    from yoraito_recon.storage import ReconStore
+    with ReconStore() as store:
+        file_path = store.get_sources()[0]["file_path"]
+    assert ".." not in Path(file_path).parts and "yoraito-recon-" in file_path
+
+
+def test_ingest_validation_errors():
+    assert upload("x.txt", "hello").status_code == 400
+    assert upload("ok.csv", "Date,Amount\n2026-01-01,1\n", source_type="nonsense").status_code == 400
+    assert upload("ok.csv", "Date,Amount\n2026-01-01,1\n", column_mapping="not json").status_code == 400
+
+
+def test_ingest_with_explicit_column_mapping():
+    content = "Posted,Money,Who\n2026-01-01,10.00,Acme\n"
+    res = upload("weird.csv", content, column_mapping=json.dumps({"date": "Posted", "amount": "Money", "vendor": "Who"}))
+    assert res.status_code == 200
+    assert res.json()["columns"] == {"date": "Posted", "amount": "Money", "vendor": "Who"}
+    assert res.json()["warnings"] == []
+
+
+def test_report_and_evidence_downloads():
+    seed()
+    client.post("/api/match")
+    report = client.get("/api/report")
+    assert report.status_code == 200 and "RECONCILIATION REPORT" in report.text and "attachment" in report.headers["content-disposition"]
+    ev = client.get("/api/evidence")
+    assert ev.status_code == 200 and ev.headers["content-type"] == "application/zip"
+    with zipfile.ZipFile(io.BytesIO(ev.content)) as zf:
+        assert {"evidence.json", "report.txt", "README.txt"} <= set(zf.namelist())
+        assert json.loads(zf.read("evidence.json"))["summary"]["total_transactions"] == 6
+
+
+def test_reset_requires_confirmation():
+    seed()
+    assert client.post("/api/reset").status_code == 400
+    assert len(client.get("/api/sources").json()["sources"]) == 2
+    assert client.post("/api/reset", data={"confirm": "yes"}).status_code == 200
+    assert client.get("/api/sources").json()["sources"] == []
+
+
+def test_ai_status_reports_off_by_default():
+    r = client.get("/api/ai/status").json()
+    assert r["configured"] is False and "YORAITO_AI_PROVIDER" in r["hint"]
+
+
+def test_rejects_non_local_host_header():
+    assert client.get("/api/health", headers={"host": "evil.example.com"}).status_code == 400
 
 
 def test_summary():
-    response = client.get("/api/summary")
-    assert response.status_code == 200
+    seed()
+    client.post("/api/match")
+    s = client.get("/api/summary").json()
+    assert len(s["sources"]) == 2 and s["match_groups"] == 2
 
 
 def test_suggest_columns():
-    import io
-    csv_content = "Date,Amount,Reference,Vendor\n2026-01-15,1000.00,INV-001,Acme\n"
-    response = client.post("/api/suggest-columns", files={"file": ("test.csv", io.BytesIO(csv_content.encode()), "text/csv")})
+    content = "Date,Amount,Reference,Vendor\n2026-01-15,1000.00,INV-001,Acme\n"
+    response = client.post("/api/suggest-columns", files={"file": ("test.csv", io.BytesIO(content.encode()), "text/csv")})
     assert response.status_code == 200
     data = response.json()
-    assert "headers" in data
-    assert "auto_detected" in data
+    assert data["headers"] == ["Date", "Amount", "Reference", "Vendor"]
+    assert data["auto_detected"]["date"] == "Date" and data["ai_suggested"] is None
 
 
 def test_anomalies():
-    response = client.get("/api/anomalies")
-    assert response.status_code == 200
-    data = response.json()
-    assert "anomalies" in data
+    data = client.get("/api/anomalies").json()
+    assert data == {"anomalies": []}
