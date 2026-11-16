@@ -5,261 +5,302 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>yoraito-recon — Account Reconciliation</title>
 <style>
+  :root { --bg:#f5f6fa; --card:#fff; --ink:#1a1a2e; --muted:#667; --brand:#4361ee; --brand-d:#3a56d4;
+          --ok:#d4edda; --bad:#f8d7da; --warn:#fff3cd; --line:#e2e4ee; }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f5f5f7; color: #1a1a2e; }
-  .container { max-width: 1100px; margin: 0 auto; padding: 20px; }
-  header { text-align: center; margin-bottom: 30px; }
-  header h1 { font-size: 2rem; color: #1a1a2e; }
-  .subtitle { color: #666; margin-top: 5px; }
-  .upload-section { display: flex; gap: 20px; margin-bottom: 20px; flex-wrap: wrap; }
-  .upload-box { flex: 1; min-width: 250px; background: white; border: 2px dashed #ccc; border-radius: 12px; padding: 20px; text-align: center; }
-  .upload-box h3 { margin-bottom: 10px; color: #4361ee; }
-  .upload-box select { margin: 10px 0; padding: 8px; border-radius: 6px; border: 1px solid #ccc; width: 100%; }
-  .upload-box input[type="file"] { margin: 10px 0; }
-  .file-name { color: #666; font-size: 0.9rem; margin-top: 5px; }
-  .actions { display: flex; gap: 10px; justify-content: center; width: 100%; margin-top: 10px; }
-  .btn { background: #4361ee; color: white; border: none; padding: 12px 24px; border-radius: 8px; cursor: pointer; font-size: 1rem; }
-  .btn:hover { background: #3a56d4; }
-  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
-  .btn-secondary { background: #6c757d; }
-  .loading { text-align: center; padding: 40px; display: none; }
-  .spinner { border: 4px solid #f3f3f3; border-top: 4px solid #4361ee; border-radius: 50%; width: 40px; height: 40px; animation: spin 1s linear infinite; margin: 0 auto 10px; }
-  @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
-  .results { display: none; }
-  .summary-bar { display: flex; gap: 15px; margin-bottom: 20px; flex-wrap: wrap; justify-content: center; }
-  .stat { background: white; border-radius: 8px; padding: 15px 20px; text-align: center; min-width: 100px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
-  .stat-value { display: block; font-size: 1.8rem; font-weight: bold; color: #4361ee; }
-  .stat-label { display: block; font-size: 0.8rem; color: #666; margin-top: 3px; }
-  .section { background: white; border-radius: 8px; padding: 20px; margin-bottom: 15px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
-  .section h3 { color: #4361ee; margin-bottom: 10px; }
-  table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-  th, td { border: 1px solid #ddd; padding: 8px; text-align: left; font-size: 0.85rem; }
-  th { background: #f0f0f0; }
-  .matched { background: #d4edda; }
-  .unmatched { background: #f8d7da; }
-  .exception { background: #fff3cd; }
-  .tabs { display: flex; gap: 5px; margin-bottom: 15px; }
-  .tab { background: #e9ecef; border: none; padding: 10px 20px; border-radius: 6px 6px 0 0; cursor: pointer; }
-  .tab.active { background: white; font-weight: bold; }
-  .tab-content { display: none; }
-  .tab-content.active { display: block; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: var(--bg); color: var(--ink); }
+  .container { max-width: 1150px; margin: 0 auto; padding: 20px; }
+  header { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom: 18px; }
+  header h1 { font-size: 1.6rem; }
+  .subtitle { color: var(--muted); font-size: .9rem; }
+  .card { background: var(--card); border-radius: 10px; padding: 18px; margin-bottom: 16px; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+  .card h2 { font-size: 1.05rem; color: var(--brand); margin-bottom: 10px; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; }
+  label { display:flex; flex-direction:column; font-size:.78rem; color:var(--muted); gap:3px; }
+  input, select { padding:8px; border:1px solid #ccd; border-radius:6px; font-size:.9rem; }
+  input[type=number] { width: 110px; }
+  .btn { background:var(--brand); color:#fff; border:none; padding:9px 18px; border-radius:7px; cursor:pointer; font-size:.9rem; }
+  .btn:hover { background:var(--brand-d); }
+  .btn:disabled { opacity:.5; cursor:not-allowed; }
+  .btn.sec { background:#6c757d; } .btn.danger { background:#c0392b; } .btn.small { padding:4px 10px; font-size:.78rem; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:10px; font-size:.72rem; background:#e9ecef; }
+  .badge.on { background:var(--ok); } .badge.off { background:var(--warn); }
+  table { width:100%; border-collapse:collapse; margin-top:8px; }
+  th, td { border:1px solid var(--line); padding:7px 8px; text-align:left; font-size:.84rem; vertical-align:top; }
+  th { background:#f0f1f7; }
+  td.num, th.num { text-align:right; font-variant-numeric: tabular-nums; }
+  .stats { display:flex; gap:12px; flex-wrap:wrap; margin-bottom:14px; }
+  .stat { background:var(--card); border-radius:8px; padding:12px 16px; text-align:center; min-width:105px; box-shadow:0 1px 4px rgba(0,0,0,.08); }
+  .stat b { display:block; font-size:1.6rem; color:var(--brand); } .stat span { font-size:.75rem; color:var(--muted); }
+  .tabs { display:flex; gap:4px; margin-bottom:10px; flex-wrap:wrap; }
+  .tab { background:#e3e5ef; border:none; padding:9px 16px; border-radius:6px 6px 0 0; cursor:pointer; }
+  .tab.active { background:var(--card); font-weight:bold; box-shadow:0 -2px 0 var(--brand) inset; }
+  .pane { display:none; } .pane.active { display:block; }
+  .banner { padding:10px 14px; border-radius:8px; margin-bottom:12px; background:var(--warn); font-size:.88rem; }
+  .banner.err { background:var(--bad); } .banner.ok { background:var(--ok); }
+  .warnings { color:#8a5a00; font-size:.78rem; margin-top:3px; }
+  .chips span { display:inline-block; background:#eef; border-radius:8px; padding:1px 7px; margin:2px 3px 0 0; font-size:.72rem; }
+  tr.matched td { background:var(--ok); } tr.unmatched td { background:var(--bad); } tr.exc-resolved td, tr.exc-dismissed td { background:#eee; color:#777; }
+  .txn { white-space:nowrap; } .explain { margin-top:6px; font-size:.8rem; background:#eef; padding:6px 8px; border-radius:6px; white-space:pre-wrap; }
+  .actions { display:flex; gap:5px; flex-wrap:wrap; }
+  #toast { position:fixed; right:16px; bottom:16px; max-width:420px; padding:10px 14px; border-radius:8px; background:#222; color:#fff; font-size:.88rem; display:none; z-index:10; }
+  .muted { color:var(--muted); font-size:.85rem; }
 </style>
 </head>
 <body>
 <div class="container">
   <header>
-    <h1>yoraito-recon</h1>
-    <p class="subtitle">Account reconciliation engine — match transactions across GL, bank, and subledger</p>
+    <div>
+      <h1>yoraito-recon</h1>
+      <p class="subtitle">Match transactions across GL, bank, subledger and any other sources — locally.</p>
+    </div>
+    <div class="row" style="align-items:center">
+      <span id="ai-badge" class="badge" title="">AI: …</span>
+      <button class="btn danger small" id="btn-reset">Reset all data</button>
+    </div>
   </header>
 
-  <section class="upload-section">
-    <div class="upload-box" id="box-a">
-      <h3>Source A (e.g., GL)</h3>
-      <select id="type-a">
-        <option value="gl">General Ledger</option>
-        <option value="bank">Bank Statement</option>
-        <option value="subledger">Subledger</option>
-        <option value="processor">Payment Processor</option>
-      </select>
-      <input type="file" id="file-a" accept=".csv,.xlsx">
-      <p class="file-name" id="name-a">No file selected</p>
-    </div>
-    <div class="upload-box" id="box-b">
-      <h3>Source B (e.g., Bank)</h3>
-      <select id="type-b">
-        <option value="bank">Bank Statement</option>
-        <option value="gl">General Ledger</option>
-        <option value="subledger">Subledger</option>
-        <option value="processor">Payment Processor</option>
-      </select>
-      <input type="file" id="file-b" accept=".csv,.xlsx">
-      <p class="file-name" id="name-b">No file selected</p>
-    </div>
+  <section class="card">
+    <h2>1. Add sources <span class="muted">(add 2 or more — CSV, Excel .xlsx or text-based PDF)</span></h2>
+    <form id="upload-form" class="row">
+      <label>File <input type="file" id="file" accept=".csv,.xlsx,.pdf" required></label>
+      <label>Type
+        <select id="source-type">
+          <option value="gl">General Ledger</option><option value="bank">Bank Statement</option>
+          <option value="subledger">Subledger</option><option value="processor">Payment Processor</option>
+        </select>
+      </label>
+      <label>Display name (optional) <input type="text" id="source-name" placeholder="defaults to file name"></label>
+      <button class="btn" type="submit" id="btn-upload">Upload source</button>
+    </form>
+    <div id="sources-box"></div>
   </section>
 
-  <div class="actions">
-    <button class="btn" id="btn-ingest" onclick="ingestBoth()">1. Ingest Both Sources</button>
-    <button class="btn btn-secondary" id="btn-match" onclick="runMatch()" disabled>2. Run Matching</button>
-  </div>
-
-  <div class="loading" id="loading">
-    <div class="spinner"></div>
-    <p id="loading-text">Processing...</p>
-  </div>
-
-  <section class="results" id="results">
-    <div class="summary-bar">
-      <div class="stat"><span class="stat-value" id="match-count">0</span><span class="stat-label">Matches</span></div>
-      <div class="stat"><span class="stat-value" id="unmatched-a">0</span><span class="stat-label">Unmatched A</span></div>
-      <div class="stat"><span class="stat-value" id="unmatched-b">0</span><span class="stat-label">Unmatched B</span></div>
-      <div class="stat"><span class="stat-value" id="exceptions">0</span><span class="stat-label">Exceptions</span></div>
-      <div class="stat"><span class="stat-value" id="match-rate">0%</span><span class="stat-label">Match Rate</span></div>
+  <section class="card">
+    <h2>2. Run matching</h2>
+    <div class="row">
+      <label>Amount tolerance <input type="number" id="tol-amount" value="0.01" step="0.01" min="0"></label>
+      <label>Date tolerance (days) <input type="number" id="tol-date" value="3" step="1" min="0"></label>
+      <label>Vendor similarity (0–1) <input type="number" id="tol-vendor" value="0.8" step="0.05" min="0" max="1"></label>
+      <button class="btn" id="btn-match" disabled>Run matching</button>
     </div>
+    <p class="muted" style="margin-top:8px">Phases: exact (same reference) → fuzzy (amount + date + vendor) → partial (one item = sum of several).</p>
+  </section>
 
+  <div id="stale" class="banner" style="display:none">Sources changed since the last run — click <b>Run matching</b> to refresh the results.</div>
+
+  <section id="results" style="display:none">
+    <div class="stats" id="stats"></div>
     <div class="tabs">
       <button class="tab active" data-tab="matches">Matches</button>
-      <button class="tab" data-tab="unmatched-a">Unmatched A</button>
-      <button class="tab" data-tab="unmatched-b">Unmatched B</button>
+      <button class="tab" data-tab="unmatched">Unmatched</button>
       <button class="tab" data-tab="exceptions">Exceptions</button>
+      <button class="tab" data-tab="anomalies">Anomalies (AI)</button>
+      <button class="tab" data-tab="export">Export</button>
     </div>
-
-    <div class="tab-content active" id="tab-matches">
-      <div class="section">
-        <h3>Matched Transactions</h3>
-        <table id="matches-table">
-          <thead><tr><th>Type</th><th>Confidence</th><th>Source A</th><th>Source B</th><th>Criteria</th></tr></thead>
-          <tbody id="matches-body"></tbody>
-        </table>
-      </div>
+    <div class="card pane active" id="pane-matches"></div>
+    <div class="card pane" id="pane-unmatched"></div>
+    <div class="card pane" id="pane-exceptions"></div>
+    <div class="card pane" id="pane-anomalies">
+      <button class="btn" id="btn-anomalies">Run AI anomaly detection</button>
+      <div id="anomalies-out" style="margin-top:10px"></div>
     </div>
-
-    <div class="tab-content" id="tab-unmatched-a">
-      <div class="section">
-        <h3>Unmatched in Source A</h3>
-        <table>
-          <thead><tr><th>Date</th><th>Amount</th><th>Reference</th><th>Vendor</th></tr></thead>
-          <tbody id="unmatched-a-body"></tbody>
-        </table>
-      </div>
-    </div>
-
-    <div class="tab-content" id="tab-unmatched-b">
-      <div class="section">
-        <h3>Unmatched in Source B</h3>
-        <table>
-          <thead><tr><th>Date</th><th>Amount</th><th>Reference</th><th>Vendor</th></tr></thead>
-          <tbody id="unmatched-b-body"></tbody>
-        </table>
-      </div>
-    </div>
-
-    <div class="tab-content" id="tab-exceptions">
-      <div class="section">
-        <h3>Exceptions</h3>
-        <table>
-          <thead><tr><th>Type</th><th>Transaction</th><th>Reason</th><th>Suggested Match</th><th>Confidence</th><th>Status</th></tr></thead>
-          <tbody id="exceptions-body"></tbody>
-        </table>
-      </div>
+    <div class="card pane" id="pane-export">
+      <p>Download the reconciliation outputs:</p>
+      <p style="margin-top:10px" class="row">
+        <a class="btn" href="/api/report" download>Text report</a>
+        <a class="btn sec" href="/api/evidence" download>Evidence pack (ZIP: JSON + report + SHA-256)</a>
+      </p>
     </div>
   </section>
 </div>
+<div id="toast"></div>
 
 <script>
-  let sourceAId = null, sourceBId = null;
+  const $ = id => document.getElementById(id);
+  let state = null, excFilter = 'open', aiConfigured = false;
 
-  document.getElementById('file-a').addEventListener('change', e => {
-    document.getElementById('name-a').textContent = e.target.files[0]?.name || 'No file selected';
-  });
-  document.getElementById('file-b').addEventListener('change', e => {
-    document.getElementById('name-b').textContent = e.target.files[0]?.name || 'No file selected';
-  });
+  // ---- helpers (all DOM text goes through textContent, never innerHTML) ----
+  function el(tag, attrs, ...kids) {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (k === 'class') n.className = v; else if (k.startsWith('on')) n.addEventListener(k.slice(2), v); else n.setAttribute(k, v);
+    }
+    for (const kid of kids.flat(Infinity)) if (kid != null) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+    return n;
+  }
+  const money = n => n == null ? '?' : Number(n).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  let toastTimer;
+  function toast(msg, isErr) {
+    const t = $('toast'); t.textContent = msg; t.style.background = isErr ? '#c0392b' : '#222'; t.style.display = 'block';
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.display = 'none', isErr ? 7000 : 3500);
+  }
+  async function api(path, opts) {
+    const res = await fetch(path, opts);
+    let body = null; try { body = await res.json(); } catch (e) {}
+    if (!res.ok) throw new Error((body && (body.detail || body.error)) || ('HTTP ' + res.status));
+    return body;
+  }
+  const form = obj => { const f = new FormData(); for (const [k, v] of Object.entries(obj)) f.append(k, v); return f; };
+  const txnLine = t => el('div', {class: 'txn'}, el('b', {}, t.source_name || '?'), ` · ${t.date || '?'} · ${money(t.amount)}`,
+      t.reference ? ` · ${t.reference}` : '', t.vendor ? ` · ${t.vendor}` : '');
 
-  document.querySelectorAll('.tab').forEach(tab => {
-    tab.addEventListener('click', () => {
-      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
-      document.querySelectorAll('.tab-content').forEach(tc => tc.classList.remove('active'));
-      tab.classList.add('active');
-      document.getElementById('tab-' + tab.dataset.tab).classList.add('active');
+  // ---- rendering ----
+  function renderSources(info) {
+    const box = $('sources-box'); box.replaceChildren();
+    if (!state.sources.length) { box.append(el('p', {class: 'muted'}, 'No sources yet.')); return; }
+    const rows = state.sources.map(s => {
+      const extra = info && info[s.id];
+      return el('tr', {},
+        el('td', {}, s.name, extra && extra.warnings.length ? el('div', {class: 'warnings'}, extra.warnings.map(w => el('div', {}, '⚠ ' + w))) : null),
+        el('td', {}, s.type), el('td', {class: 'num'}, s.record_count),
+        el('td', {class: 'chips'}, extra ? Object.entries(extra.columns).map(([f, h]) => el('span', {}, `${f} ← ${h}`)) : el('span', {class: 'muted'}, '—')),
+        el('td', {}, el('button', {class: 'btn danger small', onclick: () => deleteSource(s)}, 'Delete')));
     });
+    box.append(el('table', {},
+      el('thead', {}, el('tr', {}, ...['Source', 'Type', 'Records', 'Columns detected', ''].map(h => el('th', {}, h)))),
+      el('tbody', {}, rows)));
+  }
+
+  function renderStats() {
+    const s = state.summary; const st = $('stats'); st.replaceChildren();
+    for (const [v, l] of [[s.sources, 'Sources'], [s.total_transactions, 'Transactions'], [s.match_groups, 'Match groups'],
+        [s.matched_transactions, 'Matched txns'], [s.unmatched_transactions, 'Unmatched'], [s.open_exceptions, 'Open exceptions'],
+        [s.match_rate + '%', 'Match rate']])
+      st.append(el('div', {class: 'stat'}, el('b', {}, v), el('span', {}, l)));
+  }
+
+  function renderMatches() {
+    const p = $('pane-matches'); p.replaceChildren(el('h2', {}, 'Matched groups'));
+    if (!state.match_groups.length) { p.append(el('p', {class: 'muted'}, 'Nothing matched.')); return; }
+    p.append(el('table', {},
+      el('thead', {}, el('tr', {}, ...['Type', 'Confidence', 'Transactions in group', 'Criteria'].map(h => el('th', {}, h)))),
+      el('tbody', {}, state.match_groups.map(g => el('tr', {class: 'matched'},
+        el('td', {}, g.type), el('td', {class: 'num'}, Math.round(g.confidence * 100) + '%'),
+        el('td', {}, g.members.map(txnLine)), el('td', {}, Object.keys(g.criteria).filter(k => g.criteria[k]).join(', ')))))));
+  }
+
+  function renderUnmatched() {
+    const p = $('pane-unmatched'); p.replaceChildren(el('h2', {}, 'Unmatched transactions by source'));
+    let any = false;
+    for (const s of state.sources) {
+      const list = state.unmatched[s.id] || []; if (!list.length) continue; any = true;
+      p.append(el('h3', {style: 'margin-top:12px;font-size:.95rem'}, `${s.name} (${list.length})`),
+        el('table', {}, el('thead', {}, el('tr', {}, ...['Date', 'Amount', 'Reference', 'Vendor / description'].map(h => el('th', {}, h)))),
+          el('tbody', {}, list.map(t => el('tr', {class: 'unmatched'}, el('td', {}, t.date), el('td', {class: 'num'}, money(t.amount)),
+            el('td', {}, t.reference), el('td', {}, t.vendor))))));
+    }
+    if (!any) p.append(el('p', {class: 'muted'}, 'Every transaction is matched.'));
+  }
+
+  function renderExceptions() {
+    const p = $('pane-exceptions'); p.replaceChildren(el('h2', {}, 'Exceptions'));
+    const sel = el('select', {onchange: e => { excFilter = e.target.value; renderExceptions(); }},
+      ...['open', 'resolved', 'dismissed', 'all'].map(v => { const o = el('option', {value: v}, v); if (v === excFilter) o.selected = true; return o; }));
+    p.append(el('label', {style: 'max-width:160px'}, 'Show', sel));
+    const list = state.exceptions.filter(e => excFilter === 'all' || e.status === excFilter);
+    if (!list.length) { p.append(el('p', {class: 'muted', style: 'margin-top:8px'}, 'No exceptions in this view.')); return; }
+    p.append(el('table', {},
+      el('thead', {}, el('tr', {}, ...['Type', 'Transaction', 'Why', 'Best near-miss', 'Status', 'Actions'].map(h => el('th', {}, h)))),
+      el('tbody', {}, list.map(exceptionRow))));
+  }
+
+  function exceptionRow(e) {
+    const explainBox = el('div', {class: 'explain', style: e.ai_explanation ? '' : 'display:none'}, e.ai_explanation || '');
+    const act = (label, cls, fn) => el('button', {class: 'btn small ' + cls, onclick: fn}, label);
+    const buttons = [act('Explain', 'sec', async ev => {
+        ev.target.disabled = true;
+        try { const r = await api(`/api/exceptions/${encodeURIComponent(e.id)}/explain`, {method: 'POST'});
+              explainBox.textContent = r.explanation + (r.ai_used ? '' : '\n(AI is not configured — showing a basic note.)'); explainBox.style.display = 'block'; }
+        catch (err) { toast(err.message, true); } ev.target.disabled = false; })];
+    if (e.status === 'open') {
+      buttons.push(act('Resolve', '', () => setStatus(e, 'resolved')), act('Dismiss', 'sec', () => setStatus(e, 'dismissed')));
+    } else buttons.push(act('Reopen', 'sec', () => setStatus(e, 'open')));
+    return el('tr', {class: 'exc-' + e.status},
+      el('td', {}, e.type.replace('_', ' ')), el('td', {}, txnLine(e.transaction)),
+      el('td', {}, e.reason, e.resolution ? el('div', {class: 'muted'}, `Note (${e.resolved_by}): ${e.resolution}`) : null, explainBox),
+      el('td', {}, e.suggested.length ? [e.suggested.map(txnLine), el('div', {class: 'muted'}, 'confidence ' + Math.round((e.confidence || 0) * 100) + '%')] : '—'),
+      el('td', {}, e.status), el('td', {}, el('div', {class: 'actions'}, buttons)));
+  }
+
+  function renderAll(info) {
+    renderSources(info);
+    const s = state.summary;
+    $('btn-match').disabled = state.sources.length < 2;
+    $('stale').style.display = s.stale ? 'block' : 'none';
+    $('results').style.display = s.has_run ? 'block' : 'none';
+    if (s.has_run) { renderStats(); renderMatches(); renderUnmatched(); renderExceptions(); }
+  }
+
+  // ---- actions ----
+  let lastIngest = {};
+  async function refresh() { state = await api('/api/results'); renderAll(lastIngest); }
+
+  $('upload-form').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const f = $('file').files[0]; if (!f) return;
+    $('btn-upload').disabled = true;
+    try {
+      const r = await api('/api/ingest', {method: 'POST', body: form({file: f, source_type: $('source-type').value, source_name: $('source-name').value})});
+      lastIngest[r.source_id] = r;
+      toast(`Ingested ${r.record_count} records from ${r.source_name}` + (r.already_imported ? ' (already imported — unchanged)' : ''));
+      $('upload-form').reset(); await refresh();
+    } catch (err) { toast(err.message, true); }
+    $('btn-upload').disabled = false;
   });
 
-  async function ingestBoth() {
-    const fileA = document.getElementById('file-a').files[0];
-    const fileB = document.getElementById('file-b').files[0];
-    if (!fileA || !fileB) { alert('Select both files'); return; }
-
-    document.getElementById('loading').style.display = 'block';
-    document.getElementById('loading-text').textContent = 'Ingesting sources...';
-
-    try {
-      const fdA = new FormData();
-      fdA.append('file', fileA);
-      fdA.append('source_type', document.getElementById('type-a').value);
-      const resA = await fetch('/api/ingest', { method: 'POST', body: fdA });
-      if (!resA.ok) throw new Error((await resA.json()).detail);
-      const dataA = await resA.json();
-      sourceAId = dataA.source_id;
-
-      const fdB = new FormData();
-      fdB.append('file', fileB);
-      fdB.append('source_type', document.getElementById('type-b').value);
-      const resB = await fetch('/api/ingest', { method: 'POST', body: fdB });
-      if (!resB.ok) throw new Error((await resB.json()).detail);
-      const dataB = await resB.json();
-      sourceBId = dataB.source_id;
-
-      document.getElementById('loading').style.display = 'none';
-      document.getElementById('btn-match').disabled = false;
-      alert(`Ingested: ${dataA.source_name} (${dataA.record_count} records) and ${dataB.source_name} (${dataB.record_count} records)`);
-    } catch (e) {
-      document.getElementById('loading').style.display = 'none';
-      alert('Error: ' + e.message);
-    }
+  async function deleteSource(s) {
+    if (!confirm(`Delete source "${s.name}" and its transactions? Match results will be cleared.`)) return;
+    try { await api('/api/sources/' + encodeURIComponent(s.id), {method: 'DELETE'}); await refresh(); toast('Source deleted'); }
+    catch (err) { toast(err.message, true); }
   }
 
-  async function runMatch() {
-    document.getElementById('loading').style.display = 'block';
-    document.getElementById('loading-text').textContent = 'Running matching engine...';
-
+  $('btn-match').addEventListener('click', async () => {
+    $('btn-match').disabled = true; $('btn-match').textContent = 'Matching…';
     try {
-      const res = await fetch('/api/match', { method: 'POST' });
-      if (!res.ok) throw new Error((await res.json()).detail);
-      const data = await res.json();
+      state = await api('/api/match', {method: 'POST', body: form({amount_tolerance: $('tol-amount').value,
+        date_tolerance: $('tol-date').value, vendor_threshold: $('tol-vendor').value})});
+      renderAll(lastIngest); toast(`Match rate ${state.summary.match_rate}% — ${state.summary.open_exceptions} open exception(s)`);
+    } catch (err) { toast(err.message, true); }
+    $('btn-match').textContent = 'Run matching'; $('btn-match').disabled = state.sources.length < 2;
+  });
 
-      document.getElementById('match-count').textContent = data.matches;
-      document.getElementById('unmatched-a').textContent = data.unmatched_a;
-      document.getElementById('unmatched-b').textContent = data.unmatched_b;
-      document.getElementById('exceptions').textContent = data.exceptions;
-      document.getElementById('match-rate').textContent = data.match_rate + '%';
-
-      // Matches table
-      const mb = document.getElementById('matches-body');
-      mb.innerHTML = '';
-      data.match_details.forEach(m => {
-        const tr = document.createElement('tr');
-        tr.className = 'matched';
-        tr.innerHTML = `<td>${m.type}</td><td>${(m.confidence*100).toFixed(0)}%</td><td>${m.a}</td><td>${m.b}</td><td>${JSON.stringify(m.criteria)}</td>`;
-        mb.appendChild(tr);
-      });
-
-      // Unmatched A
-      const ua = document.getElementById('unmatched-a-body');
-      ua.innerHTML = '';
-      data.unmatched_a_list.forEach(t => {
-        const tr = document.createElement('tr');
-        tr.className = 'unmatched';
-        tr.innerHTML = `<td>${t.date}</td><td>${t.amount}</td><td>${t.ref}</td><td>${t.vendor}</td>`;
-        ua.appendChild(tr);
-      });
-
-      // Unmatched B
-      const ub = document.getElementById('unmatched-b-body');
-      ub.innerHTML = '';
-      data.unmatched_b_list.forEach(t => {
-        const tr = document.createElement('tr');
-        tr.className = 'unmatched';
-        tr.innerHTML = `<td>${t.date}</td><td>${t.amount}</td><td>${t.ref}</td><td>${t.vendor}</td>`;
-        ub.appendChild(tr);
-      });
-
-      // Exceptions
-      const eb = document.getElementById('exceptions-body');
-      eb.innerHTML = '';
-      data.exceptions_list.forEach(e => {
-        const tr = document.createElement('tr');
-        tr.className = 'exception';
-        tr.innerHTML = `<td>${e.type}</td><td>${e.txn}</td><td>${e.reason}</td><td>${e.suggested || '-'}</td><td>${e.confidence ? (e.confidence*100).toFixed(0)+'%' : '-'}</td><td>${e.status}</td>`;
-        eb.appendChild(tr);
-      });
-
-      document.getElementById('results').style.display = 'block';
-      document.getElementById('loading').style.display = 'none';
-    } catch (e) {
-      document.getElementById('loading').style.display = 'none';
-      alert('Error: ' + e.message);
-    }
+  async function setStatus(e, status) {
+    let note = '';
+    if (status !== 'open') { note = prompt(`Note for this ${status === 'resolved' ? 'resolution' : 'dismissal'} (optional):`, ''); if (note === null) return; }
+    try { await api(`/api/exceptions/${encodeURIComponent(e.id)}/resolve`, {method: 'POST', body: form({status, resolution: note})}); await refresh(); }
+    catch (err) { toast(err.message, true); }
   }
+
+  $('btn-anomalies').addEventListener('click', async () => {
+    const out = $('anomalies-out'); out.textContent = 'Analysing…';
+    try {
+      const r = await api('/api/anomalies'); out.replaceChildren();
+      if (r.anomalies.length) out.append(el('ul', {style: 'margin-left:18px'}, r.anomalies.map(a => el('li', {}, a))));
+      else out.append(el('p', {class: 'muted'}, aiConfigured ? 'No anomalies reported.' : 'AI is not configured, so no analysis was run.'));
+    } catch (err) { out.textContent = ''; toast(err.message, true); }
+  });
+
+  $('btn-reset').addEventListener('click', async () => {
+    if (!confirm('Delete ALL sources, transactions and results from the local database?')) return;
+    try { await api('/api/reset', {method: 'POST', body: form({confirm: 'yes'})}); lastIngest = {}; await refresh(); toast('All data deleted'); }
+    catch (err) { toast(err.message, true); }
+  });
+
+  document.querySelectorAll('.tab').forEach(tab => tab.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
+    tab.classList.add('active'); $('pane-' + tab.dataset.tab).classList.add('active');
+  }));
+
+  (async function init() {
+    try {
+      const ai = await api('/api/ai/status'); aiConfigured = ai.configured;
+      const b = $('ai-badge'); b.textContent = ai.configured ? `AI: on (${ai.provider || 'configured'})` : 'AI: off';
+      b.className = 'badge ' + (ai.configured ? 'on' : 'off'); b.title = ai.hint || '';
+    } catch (e) { $('ai-badge').textContent = 'AI: unknown'; }
+    try { await refresh(); } catch (err) { toast('Could not load data: ' + err.message, true); }
+  })();
 </script>
 </body>
 </html>

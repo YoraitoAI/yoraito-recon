@@ -1,91 +1,84 @@
-"""MCP server for yoraito-recon."""
+"""MCP server for yoraito-recon (stdio transport).
+
+Every tool returns a JSON string (or plain text) and reports user errors as
+``{"error": "..."}`` instead of raising, so an agent can read and react to them.
+All logic lives in ``yoraito_recon.workflow``.
+"""
 
 from __future__ import annotations
 
 import json
-from pathlib import Path
-from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from yoraito_recon.parser import parse_file, detect_columns, parse_pdf, parse_pdf
-from yoraito_recon.matching import run_matching_nway, generate_exceptions_nway
-from yoraito_recon.models import Transaction, SourceType
-from yoraito_recon.ai import suggest_columns, suggest_matches, explain_exception, detect_anomalies, generate_rules
+from yoraito_recon import workflow
+from yoraito_recon.ai import suggest_columns, suggest_matches, detect_anomalies, generate_rules
+from yoraito_recon.evidence import generate_report
+from yoraito_recon.parser import detect_columns, parse_file
 from yoraito_recon.storage import ReconStore
 
 mcp = MCPServer("yoraito-recon")
 
 
+def _json(obj) -> str:
+    return json.dumps(obj, indent=2, default=str)
+
+
+def _error(e: Exception) -> str:
+    return _json({"error": str(e)})
+
+
 @mcp.tool()
 def recon_ingest(file_path: str, source_type: str = "gl", source_name: str = "") -> str:
-    """Import a source file (CSV or Excel) for reconciliation.
+    """Import a source file (CSV, Excel .xlsx or text-based PDF) for reconciliation.
 
     Args:
-        file_path: Path to the CSV or Excel file
+        file_path: Path to the file on the machine running this server
         source_type: Type of source: gl, bank, subledger, processor
         source_name: Optional display name for the source
 
     Returns:
-        JSON with source info and detected columns.
+        JSON with source info, the column mapping that was used, and any data-quality warnings.
     """
-    from pathlib import Path
-    source, transactions = parse_file(Path(file_path), SourceType(source_type))
-    if source_name:
-        source.name = source_name
-    store = ReconStore()
-    store.save_source(source)
-    store.save_transactions(transactions)
-    store.close()
-    return json.dumps({
-        "source_id": source.id,
-        "source_name": source.name,
-        "source_type": source.type.value,
-        "record_count": len(transactions),
-        "columns": detect_columns(list(transactions[0].raw_data.keys()) if transactions else []),
-    }, indent=2)
+    try:
+        with ReconStore() as store:
+            return _json(workflow.ingest_file(store, file_path, source_type, source_name or None))
+    except workflow.ReconError as e:
+        return _error(e)
 
 
 @mcp.tool()
 def recon_match(amount_tolerance: float = 0.01, date_tolerance: int = 3, vendor_threshold: float = 0.8) -> str:
-    """Run the matching engine across all ingested sources.
+    """Run the matching engine across ALL ingested sources (2-way, 3-way, N-way).
+
+    Replaces previous match results. Exceptions already resolved/dismissed keep their state
+    if the same transaction is still unmatched.
+
+    Args:
+        amount_tolerance: Max absolute amount difference to treat as equal
+        date_tolerance: Max days apart to treat dates as equal
+        vendor_threshold: Minimum vendor-name similarity (0-1) for fuzzy matches
 
     Returns:
-        JSON with match results, unmatched items, and exceptions.
+        JSON summary: sources, match groups, match rate, unmatched counts, exceptions.
     """
-    store = ReconStore()
-    sources = store.get_sources()
-    if len(sources) < 2:
-        return json.dumps({"error": "Need at least 2 sources. Ingest two files first."})
-
-    src_a, src_b = sources[0], sources[1]
-    txns_a_raw = store.get_transactions(src_a["id"])
-    txns_b_raw = store.get_transactions(src_b["id"])
-
-    txns_a = [Transaction(**{k: v for k, v in t.items() if k in Transaction.__dataclass_fields__}) for t in txns_a_raw]
-    txns_b = [Transaction(**{k: v for k, v in t.items() if k in Transaction.__dataclass_fields__}) for t in txns_b_raw]
-
-    matches, unmatched_a, unmatched_b = run_matching(txns_a, txns_b, amount_tolerance, date_tolerance, vendor_threshold)
-    exceptions = generate_exceptions(txns_a, txns_b, unmatched_a, unmatched_b, matches)
-
-    store.save_matches(matches)
-    store.save_exceptions(exceptions)
-    store.close()
-
-    return json.dumps({
-        "source_a": {"name": src_a["name"], "count": len(txns_a)},
-        "source_b": {"name": src_b["name"], "count": len(txns_b)},
-        "match_groups": len(matches),
-        "unmatched_a": len(unmatched_a),
-        "unmatched_b": len(unmatched_b),
-        "exceptions": len(exceptions),
-        "match_rate": round(len(matches) / max(len(txns_a), len(txns_b)) * 100, 1) if txns_a and txns_b else 0,
-    }, indent=2)
+    try:
+        with ReconStore() as store:
+            r = workflow.run_reconciliation(store, amount_tolerance, date_tolerance, vendor_threshold)
+    except workflow.ReconError as e:
+        return _error(e)
+    return _json({
+        "summary": r["summary"],
+        "sources": r["sources"],
+        "unmatched_per_source": {sid: len(v) for sid, v in r["unmatched"].items()},
+        "match_types": {t: sum(1 for g in r["match_groups"] if g["type"] == t)
+                        for t in sorted({g["type"] for g in r["match_groups"]})},
+    })
 
 
 @mcp.tool()
 def recon_exceptions(status: str = "") -> str:
-    """List reconciliation exceptions.
+    """List reconciliation exceptions (unmatched items) with transaction details and suggestions.
 
     Args:
         status: Filter by status: open, resolved, dismissed. Empty for all.
@@ -93,31 +86,45 @@ def recon_exceptions(status: str = "") -> str:
     Returns:
         JSON list of exceptions.
     """
-    store = ReconStore()
-    exceptions = store.get_exceptions(status or None)
-    store.close()
-    return json.dumps(exceptions, indent=2, default=str)
+    with ReconStore() as store:
+        exceptions = workflow.get_results(store)["exceptions"]
+    if status:
+        exceptions = [e for e in exceptions if e["status"] == status]
+    return _json(exceptions)
 
 
 @mcp.tool()
 def recon_summary() -> str:
-    """Get reconciliation summary.
+    """Get reconciliation summary: sources, counts, match rate, open exceptions.
 
     Returns:
-        JSON with sources, match counts, and exception counts.
+        JSON summary.
     """
-    store = ReconStore()
-    sources = store.get_sources()
-    matches = store.get_match_groups()
-    exceptions = store.get_exceptions()
-    store.close()
-    return json.dumps({
-        "sources": [{"id": s["id"], "name": s["name"], "type": s["type"], "count": s["record_count"]} for s in sources],
-        "match_groups": len(matches),
-        "exceptions": len(exceptions),
-        "open_exceptions": sum(1 for e in exceptions if e["status"] == "open"),
-    }, indent=2)
+    with ReconStore() as store:
+        r = workflow.get_results(store)
+    return _json({**r["summary"], "source_count": r["summary"]["sources"], "sources": r["sources"]})
 
+
+@mcp.tool()
+def recon_resolve_exception(exception_id: str, status: str = "resolved", resolution: str = "") -> str:
+    """Mark an exception resolved or dismissed (or reopen it). This WRITES to the database;
+    only call it when the user has decided how the exception should be handled.
+
+    Args:
+        exception_id: ID of the exception (from recon_exceptions)
+        status: resolved, dismissed or open
+        resolution: Note explaining the decision (kept for the audit trail)
+
+    Returns:
+        JSON of the updated exception status.
+    """
+    try:
+        with ReconStore() as store:
+            exc = workflow.set_exception_status(store, exception_id, status, resolution, resolved_by="mcp-agent")
+    except workflow.ReconError as e:
+        return _error(e)
+    return _json({"id": exc["id"], "status": exc["status"], "resolution": exc["resolution"],
+                  "resolved_at": exc["resolved_at"]})
 
 
 @mcp.tool()
@@ -128,49 +135,45 @@ def recon_suggest_columns(file_path: str) -> str:
         file_path: Path to the file to analyze
 
     Returns:
-        JSON with auto-detected and AI-suggested column mappings.
+        JSON with auto-detected and (if AI is configured) AI-suggested column mappings.
     """
     from pathlib import Path
-    source, transactions = parse_file(Path(file_path))
+    try:
+        _, transactions = parse_file(Path(file_path))
+    except (ValueError, ImportError, OSError) as e:
+        return _error(e)
     headers = list(transactions[0].raw_data.keys()) if transactions else []
-    sample_rows = [t.raw_data for t in transactions[:3]]
-    from yoraito_recon.ai import suggest_columns
-    suggestion = suggest_columns(headers, sample_rows)
-    return json.dumps({
+    return _json({
         "headers": headers,
         "auto_detected": detect_columns(headers),
-        "ai_suggested": suggestion,
-    }, indent=2)
+        "ai_suggested": suggest_columns(headers, [t.raw_data for t in transactions[:3]]),
+    })
 
 
 @mcp.tool()
 def recon_suggest_matches(exception_id: str) -> str:
-    """AI suggests likely matches for an exception.
+    """AI suggests likely matches for an exception (requires an AI provider).
 
     Args:
         exception_id: ID of the exception to find matches for
 
     Returns:
-        JSON with suggested matches and reasons.
+        JSON list of suggested matches with likelihood and reason ([] if AI is not configured).
     """
-    store = ReconStore()
-    exceptions = store.get_exceptions()
-    exc = next((e for e in exceptions if e["id"] == exception_id), None)
-    if not exc:
-        store.close()
-        return json.dumps({"error": "Exception not found"})
-    txns = store.get_transactions()
-    txn = next((t for t in txns if t["id"] == exc["transaction_id"]), None)
-    candidates = [t for t in txns if t["source_id"] != txn["source_id"]] if txn else []
-    store.close()
-    from yoraito_recon.ai import suggest_matches
-    suggestions = suggest_matches(txn or {}, candidates)
-    return json.dumps(suggestions, indent=2)
+    with ReconStore() as store:
+        exc = store.get_exception(exception_id)
+        if exc is None:
+            return _json({"error": "Exception not found"})
+        txns = store.get_transactions()
+        matched = {m["transaction_id"] for g in store.get_match_groups() for m in g["members"]}
+    txn = next((t for t in txns if t["id"] == exc["transaction_id"]), {})
+    candidates = [t for t in txns if t["source_id"] != exc["source_id"] and t["id"] not in matched]
+    return _json(suggest_matches(txn, candidates))
 
 
 @mcp.tool()
 def recon_explain_exception(exception_id: str) -> str:
-    """AI explains why a transaction didn't match.
+    """Explain in plain English why a transaction didn't match (AI if configured, else a basic note).
 
     Args:
         exception_id: ID of the exception to explain
@@ -178,115 +181,46 @@ def recon_explain_exception(exception_id: str) -> str:
     Returns:
         Plain-English explanation.
     """
-    store = ReconStore()
-    exceptions = store.get_exceptions()
-    exc = next((e for e in exceptions if e["id"] == exception_id), None)
-    if not exc:
-        store.close()
-        return "Exception not found."
-    txns = store.get_transactions()
-    txn = next((t for t in txns if t["id"] == exc["transaction_id"]), None)
-    store.close()
-    from yoraito_recon.ai import explain_exception
-    return explain_exception(exc, txn or {}, txn.get("source_id", "") if txn else "")
+    try:
+        with ReconStore() as store:
+            return workflow.explain(store, exception_id)["explanation"]
+    except workflow.ReconError as e:
+        return str(e)
 
 
 @mcp.tool()
 def recon_detect_anomalies() -> str:
-    """AI detects unusual patterns in transactions.
+    """AI detects unusual patterns (duplicates, outliers, round numbers) in ingested transactions.
 
     Returns:
-        JSON list of anomaly descriptions.
+        JSON list of anomaly descriptions ([] if AI is not configured).
     """
-    store = ReconStore()
-    txns = store.get_transactions()
-    store.close()
-    from yoraito_recon.ai import detect_anomalies
-    anomalies = detect_anomalies(txns)
-    return json.dumps(anomalies, indent=2)
+    with ReconStore() as store:
+        txns = store.get_transactions()
+    return _json(detect_anomalies(txns))
 
 
 @mcp.tool()
 def recon_generate_rules() -> str:
-    """AI proposes matching rules from observed successful matches.
+    """AI proposes matching rules from the groups matched so far (requires an AI provider).
 
     Returns:
-        JSON list of proposed rules.
+        JSON list of proposed rules ([] if AI is not configured or nothing is matched yet).
     """
-    store = ReconStore()
-    matches = store.get_matches()
-    txns = store.get_transactions()
-    # Build matched pairs
-    txn_map = {t["id"]: t for t in txns}
-    pairs = []
-    for m in matches:
-        a = txn_map.get(m["source_a_id"])
-        b = txn_map.get(m["source_b_id"])
-        if a and b:
-            pairs.append({"a": a, "b": b, "match_type": m["match_type"], "confidence": m["confidence"]})
-    store.close()
-    from yoraito_recon.ai import generate_rules
-    rules = generate_rules(pairs)
-    return json.dumps(rules, indent=2)
-
-
+    with ReconStore() as store:
+        groups = workflow.matched_groups_for_rules(store)
+    return _json(generate_rules(groups))
 
 
 @mcp.tool()
-def recon_suggest_columns(file_path: str) -> str:
-    """AI-assisted column detection for unknown file formats."""
-    from pathlib import Path
-    source, transactions = parse_file(Path(file_path))
-    headers = list(transactions[0].raw_data.keys()) if transactions else []
-    sample_rows = [t.raw_data for t in transactions[:3]]
-    suggestion = suggest_columns(headers, sample_rows)
-    return json.dumps({
-        "headers": headers,
-        "auto_detected": detect_columns(headers),
-        "ai_suggested": suggestion,
-    }, indent=2)
+def recon_report() -> str:
+    """Generate the plain-text reconciliation report (sources, summary, matches, exceptions).
 
-
-@mcp.tool()
-def recon_explain_exception(exception_id: str) -> str:
-    """AI explains why a transaction didn't match."""
-    store = ReconStore()
-    exceptions = store.get_exceptions()
-    exc = next((e for e in exceptions if e["id"] == exception_id), None)
-    if not exc:
-        store.close()
-        return "Exception not found."
-    txns = store.get_transactions()
-    txn = next((t for t in txns if t["id"] == exc["transaction_id"]), None)
-    store.close()
-    return explain_exception(exc, txn or {}, txn.get("source_id", "") if txn else "")
-
-
-@mcp.tool()
-def recon_detect_anomalies() -> str:
-    """AI detects unusual patterns in transactions."""
-    store = ReconStore()
-    txns = store.get_transactions()
-    store.close()
-    return json.dumps(detect_anomalies(txns), indent=2)
-
-
-@mcp.tool()
-def recon_generate_rules() -> str:
-    """AI proposes matching rules from observed successful matches."""
-    store = ReconStore()
-    matches = store.get_matches()
-    txns = store.get_transactions()
-    txn_map = {t["id"]: t for t in txns}
-    pairs = []
-    for m in matches:
-        a = txn_map.get(m["source_a_id"])
-        b = txn_map.get(m["source_b_id"])
-        if a and b:
-            pairs.append({"a": a, "b": b, "match_type": m["match_type"], "confidence": m["confidence"]})
-    store.close()
-    return json.dumps(generate_rules(pairs), indent=2)
-
+    Returns:
+        The report text.
+    """
+    with ReconStore() as store:
+        return generate_report(store)
 
 
 def main():
