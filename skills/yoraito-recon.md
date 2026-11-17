@@ -30,7 +30,7 @@ Run the matching engine across **all** ingested sources (needs at least 2). Repl
 user already resolved/dismissed keep their state.
 
 ```
-recon_match(amount_tolerance=0.01, date_tolerance=3, vendor_threshold=0.8)
+recon_match(amount_tolerance=0.01, date_tolerance=3, vendor_threshold=0.8, ignore_sign=False)
 ```
 
 ### recon_exceptions
@@ -53,6 +53,13 @@ Sources, counts, match rate, open exceptions, and whether results are stale (sou
 
 ### recon_report
 Plain-text reconciliation report.
+
+### recon_export_excel  (WRITES a file)
+Write the Excel reconciliation workbook (Summary, Matches, Exceptions, one sheet per source) to `out_path`.
+Pass `history_id` to export a saved run. Only call it when the user asked for the Excel output.
+
+### recon_history
+Saved reconciliations (every `recon_match` run is recorded): name, date, files, match rate, open items.
 
 ### recon_explain_exception
 Plain-English explanation of an exception (AI if configured, otherwise a basic note).
@@ -86,6 +93,8 @@ yoraito-recon match
 yoraito-recon exceptions --status open
 yoraito-recon resolve <exception_id> --status resolved --note "paid by cheque"
 yoraito-recon explain <exception_id>
+yoraito-recon excel --out reconciliation.xlsx
+yoraito-recon history
 yoraito-recon report --out report.txt
 yoraito-recon evidence --out evidence
 yoraito-recon web            # http://localhost:17843

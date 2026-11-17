@@ -1,6 +1,9 @@
 # Sample data
 
-Upload `gl.csv` (type **General Ledger**) and `bank.csv` (type **Bank Statement**), then **Run matching**.
+> Looking for one test per match type (exact, partial, fuzzy, many-to-many, 3-way, opposite signs)?
+> See [scenarios/](scenarios/README.md). The files in this folder are a single mixed example.
+
+Drop `gl.csv` (**General Ledger**) and `bank.csv` (**Bank Statement**) on the Reconcile page, click **Upload files**, then **Run matching**.
 Each row was designed to trigger a specific behaviour:
 
 | GL | Bank | Expected result |
@@ -26,4 +29,4 @@ INV-1009 becomes an extra exception → 5 groups, 13 of 20 matched (65.0%), 7 ex
 
 Things to try in the UI: dismiss or resolve an exception, re-run matching (your decisions are kept),
 set the date tolerance to 15 days (Hooli then matches → 6 groups, 13 of 17, 76.5%, 4 exceptions — verified),
-download the report and evidence pack.
+download the Excel reconciliation sheet, and look at the saved run under **History**.

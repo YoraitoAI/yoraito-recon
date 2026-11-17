@@ -48,7 +48,8 @@ def recon_ingest(file_path: str, source_type: str = "gl", source_name: str = "")
 
 
 @mcp.tool()
-def recon_match(amount_tolerance: float = 0.01, date_tolerance: int = 3, vendor_threshold: float = 0.8) -> str:
+def recon_match(amount_tolerance: float = 0.01, date_tolerance: int = 3, vendor_threshold: float = 0.8,
+                ignore_sign: bool = False) -> str:
     """Run the matching engine across ALL ingested sources (2-way, 3-way, N-way).
 
     Replaces previous match results. Exceptions already resolved/dismissed keep their state
@@ -58,13 +59,14 @@ def recon_match(amount_tolerance: float = 0.01, date_tolerance: int = 3, vendor_
         amount_tolerance: Max absolute amount difference to treat as equal
         date_tolerance: Max days apart to treat dates as equal
         vendor_threshold: Minimum vendor-name similarity (0-1) for fuzzy matches
+        ignore_sign: Compare absolute amounts (a ledger credit can match a bank debit)
 
     Returns:
         JSON summary: sources, match groups, match rate, unmatched counts, exceptions.
     """
     try:
         with ReconStore() as store:
-            r = workflow.run_reconciliation(store, amount_tolerance, date_tolerance, vendor_threshold)
+            r = workflow.run_reconciliation(store, amount_tolerance, date_tolerance, vendor_threshold, ignore_sign)
     except workflow.ReconError as e:
         return _error(e)
     return _json({
@@ -74,6 +76,40 @@ def recon_match(amount_tolerance: float = 0.01, date_tolerance: int = 3, vendor_
         "match_types": {t: sum(1 for g in r["match_groups"] if g["type"] == t)
                         for t in sorted({g["type"] for g in r["match_groups"]})},
     })
+
+
+@mcp.tool()
+def recon_history() -> str:
+    """List saved reconciliations (every matching run is recorded): name, date, files, match rate, open items.
+
+    Returns:
+        JSON list, newest first.
+    """
+    with ReconStore() as store:
+        return _json(workflow.list_history(store))
+
+
+@mcp.tool()
+def recon_export_excel(out_path: str, history_id: str = "") -> str:
+    """Write the reconciliation workbook (.xlsx: Summary, Matches, Exceptions, one sheet per source) to a file.
+    This WRITES a file on disk; only call it when the user asked for the Excel output.
+
+    Args:
+        out_path: Where to save the .xlsx file
+        history_id: Export a saved reconciliation from recon_history instead of the current results
+
+    Returns:
+        JSON with the written path, or an error.
+    """
+    try:
+        with ReconStore() as store:
+            _, data = workflow.build_excel(store, history_id or None)
+        from pathlib import Path
+        path = Path(out_path)
+        path.write_bytes(data)
+    except (workflow.ReconError, OSError) as e:
+        return _error(e)
+    return _json({"written": str(path), "bytes": len(data)})
 
 
 @mcp.tool()

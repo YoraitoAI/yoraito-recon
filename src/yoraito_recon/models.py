@@ -17,9 +17,8 @@ class MatchType(str, Enum):
     EXACT = "exact"
     FUZZY = "fuzzy"
     PARTIAL = "partial"
-    # Reserved for future use; the engine does not currently emit these.
-    COMBINATION = "combination"
-    RULE = "rule"
+    COMBINATION = "combination"  # many-to-many: several items in one source = several in another
+    RULE = "rule"  # reserved; the engine does not currently emit this
 
 
 class MatchStatus(str, Enum):
