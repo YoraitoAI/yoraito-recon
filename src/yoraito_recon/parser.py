@@ -1,8 +1,14 @@
 """Data ingestion and column auto-detection for yoraito-recon.
 
-CSV, Excel (.xlsx) and text-based PDF tables are all reduced to the same
-row-dict shape and then converted to ``Transaction`` objects by one shared
-function, so every format gets identical date/amount handling.
+CSV, Excel (.xlsx) and text-based PDF tables are all reduced to the same table shape (headers + row dicts) by
+``read_table`` and then converted to ``Transaction`` objects by one shared function, so every format gets
+identical date/amount handling. Real-world exports are messy, so the reader copes with:
+
+* account-detail blocks above the table (bank statements) - the header row is found by content;
+* separate Withdrawal / Deposit (or Debit / Credit) columns;
+* footer rows ("Opening Balance", totals) - rows with neither a date nor an amount are skipped;
+* several candidate columns (booking date vs entry date, Payment ID vs Deal ID) - the best-known name wins,
+  and ``preview_file`` + an explicit ``column_mapping`` let the user override the guess.
 """
 
 from __future__ import annotations
@@ -15,6 +21,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from .header_detector import HeaderResult, detect_header_row
 from .models import Transaction, Source, SourceType
 
 
@@ -22,48 +29,72 @@ from .models import Transaction, Source, SourceType
 # Column auto-detection
 # --------------------------------------------------------------------------
 
-# Header-name patterns per field. Order matters only as a tie-break.
+# Header-name patterns per field, in PRIORITY order: for each field the first pattern that matches a header wins
+# (so 'Deal ID' is preferred to 'Payment ID' as the reference, and 'Booking Date' to 'Data Entry Date').
 COLUMN_PATTERNS = {
-    "date": ["date", "transaction date", "posting date", "value date", "txn date", "trans date"],
-    "amount": ["amount", "debit", "credit", "value", "sum", "total", "net amount", "transaction amount"],
-    "reference": ["reference", "ref", "invoice", "invoice no", "invoice number", "doc no", "document",
-                  "check", "cheque", "voucher"],
-    "vendor": ["vendor", "payee", "supplier", "customer", "name", "counterparty", "merchant"],
+    "date": ["transaction date", "txn date", "trans date", "booking date", "invoice date", "posting date",
+             "payment date", "value date", "date"],
+    "settlement_date": ["settlement date", "settled date", "settled on", "payout date", "settlement"],
+    "amount": ["amount", "transaction amount", "net amount", "booking value", "debit", "credit", "value", "sum", "total"],
+    "gross_amount": ["gross amount", "gross value", "amount paid", "gross"],
+    "money_out": ["withdrawal amt", "withdrawl amt", "withdrawal amount", "withdrawal", "withdrawl", "withdraw",
+                  "paid out", "money out"],
+    "money_in": ["deposit amt", "deposit amount", "deposit", "paid in", "money in"],
+    "reference": ["reference", "reference no", "reference number", "ref", "ref no", "invoice", "invoice no",
+                  "invoice number", "deal id", "booking id", "order id", "txn id", "transaction id", "utr", "utr no",
+                  "payment id", "doc no", "document", "check", "cheque", "voucher"],
+    "vendor": ["vendor", "payee", "supplier", "customer name", "customer", "name", "counterparty", "merchant"],
     "account_code": ["account", "account code", "gl account", "acct", "account no"],
     "account_name": ["account name", "account description"],
-    "description": ["description", "memo", "narrative", "details", "notes"],
+    "description": ["description", "memo", "narrative", "narration", "particulars", "transaction details", "details", "remarks",
+                    "notes"],
     "currency": ["currency", "ccy", "curr"],
 }
+
+# Fields a user can map by hand in the UI (label shown there).
+FIELD_LABELS = {
+    "date": "Date", "amount": "Amount", "money_out": "Money out (withdrawal / debit)", "money_in": "Money in (deposit / credit)",
+    "reference": "Reference / ID", "vendor": "Name / vendor", "description": "Description", "settlement_date": "Settlement date",
+    "gross_amount": "Gross amount (before fees)", "currency": "Currency", "account_code": "Account code", "account_name": "Account name",
+}
+
+
+def _norm(header: Any) -> str:
+    return re.sub(r"[\s_\-:]+", " ", str(header).strip().lower()).strip()
 
 
 def detect_columns(headers: list[str]) -> dict[str, str]:
     """Auto-detect a column mapping from headers.
 
-    Two passes: first an *exact* header-name match for every field, then a
-    *substring* match for the fields still unmapped. This stops a loose
-    substring rule (e.g. 'name') from stealing a header that another field
-    names exactly (e.g. 'Account Name').
+    Two passes: first an *exact* header-name match for every field, then a *substring* match for the fields still
+    unmapped. This stops a loose substring rule (e.g. 'name') from stealing a header that another field names
+    exactly (e.g. 'Account Name'). Header names are compared case-insensitively with ``_``/``-``/``:`` as spaces.
 
     Returns a dict mapping field_name -> header_name.
     """
-    cleaned = [(h, str(h).strip().lower()) for h in headers if h is not None]
+    cleaned = [(h, _norm(h)) for h in headers if h is not None]
     mapping: dict[str, str] = {}
     used: set[str] = set()
 
     for field_name, patterns in COLUMN_PATTERNS.items():
-        for header, lower in cleaned:
-            if header not in used and lower in patterns:
-                mapping[field_name] = header
-                used.add(header)
+        for pattern in patterns:
+            hit = next((h for h, n in cleaned if h not in used and n == pattern), None)
+            if hit is not None:
+                mapping[field_name] = hit
+                used.add(hit)
                 break
 
     for field_name, patterns in COLUMN_PATTERNS.items():
         if field_name in mapping:
             continue
-        for header, lower in cleaned:
-            if header not in used and any(p in lower for p in patterns):
-                mapping[field_name] = header
-                used.add(header)
+        date_field = field_name in ("date", "settlement_date")
+        for pattern in patterns:
+            # a loose rule such as 'value' must not take a date column ('Value Date') as the amount
+            hit = next((h for h, n in cleaned if h not in used and pattern in n
+                        and (date_field or "date" not in n.split())), None)
+            if hit is not None:
+                mapping[field_name] = hit
+                used.add(hit)
                 break
 
     return mapping
@@ -215,7 +246,7 @@ def _find_debit_credit(headers: list[str]) -> tuple[str | None, str | None]:
 def _rows_to_transactions(path: Path, source_type: SourceType, headers: list[str],
                           rows: list[dict], column_mapping: dict[str, str] | None,
                           source_name: str | None = None) -> tuple[Source, list[Transaction]]:
-    mapping = dict(column_mapping) if column_mapping else detect_columns(headers)
+    mapping = {k: v for k, v in (column_mapping or {}).items() if v} if column_mapping else detect_columns(headers)
     source_id = _make_source_id(path)
     warnings: list[str] = []
 
@@ -224,11 +255,19 @@ def _rows_to_transactions(path: Path, source_type: SourceType, headers: list[str
         return row.get(header) if header else None
 
     dayfirst = infer_dayfirst([cell(r, "date") for r in rows])
+    settle_dayfirst = infer_dayfirst([cell(r, "settlement_date") for r in rows]) if "settlement_date" in mapping else dayfirst
+
+    # Amount source: one amount column, OR separate money-out / money-in columns (bank statements), OR the
+    # classic Debit/Credit pair (debit positive).
+    out_col, in_col = mapping.get("money_out"), mapping.get("money_in")
     debit_col, credit_col = _find_debit_credit(headers)
-    use_debit_credit = bool(debit_col and credit_col and mapping.get("amount") in (None, debit_col, credit_col))
+    bank_like = source_type in (SourceType.BANK, SourceType.PROCESSOR)
+    use_out_in = mapping.get("amount") is None and bool(out_col or in_col)
+    use_debit_credit = (not use_out_in) and bool(
+        debit_col and credit_col and mapping.get("amount") in (None, debit_col, credit_col))
 
     transactions: list[Transaction] = []
-    bad_amounts = bad_dates = skipped_totals = 0
+    bad_amounts = bad_dates = skipped_totals = skipped_blank = 0
 
     for row in rows:
         date_text = normalize_date(cell(row, "date"), dayfirst)
@@ -242,18 +281,33 @@ def _rows_to_transactions(path: Path, source_type: SourceType, headers: list[str
             skipped_totals += 1
             continue
 
-        if use_debit_credit:
+        if use_out_in:
+            money_out, ok1 = parse_amount(row.get(out_col)) if out_col else (0.0, True)
+            money_in, ok2 = parse_amount(row.get(in_col)) if in_col else (0.0, True)
+            amount, ok = money_in - money_out, ok1 and ok2
+        elif use_debit_credit:
             debit, ok1 = parse_amount(row.get(debit_col))
             credit, ok2 = parse_amount(row.get(credit_col))
-            amount, ok = debit - credit, ok1 and ok2
+            # Bank / processor statements describe money from the account's point of view: a credit is a deposit
+            # (positive). Ledgers are the other way round: a debit to cash is a receipt (positive).
+            amount = (credit - debit) if bank_like else (debit - credit)
+            ok = ok1 and ok2
         else:
             amount, ok = parse_amount(cell(row, "amount"))
+
+        if (not date_text or not _is_iso_date(date_text)) and ok and amount == 0:
+            skipped_blank += 1          # header/footer/summary lines ("Opening Balance: ...") carry no date or amount
+            continue
         if not ok:
             bad_amounts += 1
-        if date_text and not _is_iso_date(date_text):
+        if not date_text or not _is_iso_date(date_text):
             bad_dates += 1
-        elif not date_text:
-            bad_dates += 1
+
+        gross = None
+        if "gross_amount" in mapping:
+            g, g_ok = parse_amount(cell(row, "gross_amount"))
+            gross = round(g, 4) if g_ok and g != 0 else None
+        settle = normalize_date(cell(row, "settlement_date"), settle_dayfirst) if "settlement_date" in mapping else ""
 
         transactions.append(Transaction(
             id=f"txn_{source_id}_{len(transactions)}",
@@ -267,11 +321,13 @@ def _rows_to_transactions(path: Path, source_type: SourceType, headers: list[str
             account_name=_text(cell(row, "account_name")),
             currency=_text(cell(row, "currency")) or "USD",
             raw_data={str(k): _text(v) for k, v in row.items() if k is not None},
+            settlement_date=settle if _is_iso_date(settle) else "",
+            gross_amount=gross,
         ))
 
     if "date" not in mapping:
         warnings.append("No date column detected; date-based matching will not work. Check the column mapping.")
-    if "amount" not in mapping and not use_debit_credit:
+    if "amount" not in mapping and not (use_out_in or use_debit_credit):
         warnings.append("No amount column detected; every amount was read as 0.")
     if bad_dates and "date" in mapping:
         warnings.append(f"{bad_dates} row(s) have a missing or unrecognised date (they can only match on exact reference).")
@@ -279,6 +335,13 @@ def _rows_to_transactions(path: Path, source_type: SourceType, headers: list[str
         warnings.append(f"{bad_amounts} row(s) had an unreadable amount and were set to 0.")
     if skipped_totals:
         warnings.append(f"{skipped_totals} 'Total' row(s) were skipped.")
+    if skipped_blank:
+        warnings.append(f"{skipped_blank} row(s) with no date and no amount (headers, footers, summaries) were skipped.")
+    if use_out_in:
+        warnings.append("Amount = money in minus money out (deposits positive, withdrawals negative).")
+    elif use_debit_credit:
+        warnings.append("Amount = credit minus debit (deposits positive)." if bank_like
+                        else "Amount = debit minus credit (receipts positive).")
 
     source = Source(
         id=source_id,
@@ -306,70 +369,55 @@ def _drop_repeated_headers(headers: list[str], rows: list[dict]) -> list[dict]:
 
 
 # --------------------------------------------------------------------------
-# Format readers
+# Table readers: file -> (headers, rows)
 # --------------------------------------------------------------------------
 
-def parse_csv(path: Path, source_type: SourceType = SourceType.GL,
-              column_mapping: dict[str, str] | None = None) -> tuple[Source, list[Transaction]]:
-    """Parse a CSV file into a Source and list of Transactions."""
-    path = Path(path)
+def _is_blank(row: list[Any]) -> bool:
+    return all(v is None or (isinstance(v, str) and not v.strip()) for v in row)
+
+
+def _unique_headers(cells: list[Any]) -> list[str]:
+    seen: dict[str, int] = {}
+    out = []
+    for i, c in enumerate(cells, 1):
+        name = str(c).strip() if c is not None and str(c).strip() else f"Col_{i}"
+        n = seen.get(name, 0) + 1
+        seen[name] = n
+        out.append(name if n == 1 else f"{name} ({n})")
+    return out
+
+
+def _grid_to_table(grid: list[list[Any]], header: HeaderResult) -> tuple[list[str], list[dict]]:
+    h_idx = header.row
+    headers = _unique_headers(grid[h_idx])
+    rows = []
+    for raw in grid[h_idx + 1:]:
+        if _is_blank(raw):
+            continue
+        padded = list(raw) + [None] * (len(headers) - len(raw))
+        rows.append(dict(zip(headers, padded)))
+    return headers, _drop_repeated_headers(headers, rows)
+
+
+def _csv_grid(path: Path) -> list[list[str]]:
     try:
         text = path.read_text(encoding="utf-8-sig")
     except UnicodeDecodeError:
         text = path.read_text(encoding="latin-1")
-    first_line = text.lstrip("\r\n").split("\n", 1)[0]
-    counts = {d: first_line.count(d) for d in (",", ";", "\t", "|")}
-    delimiter = max(counts, key=counts.get) if max(counts.values()) > 0 else ","
-    reader = csv.DictReader(io.StringIO(text, newline=""), delimiter=delimiter)
-    headers = [h for h in (reader.fieldnames or []) if h is not None]
-    rows = [r for r in reader if any((v or "").strip() for k, v in r.items() if k is not None and isinstance(v, str))]
-    rows = _drop_repeated_headers(headers, rows)
-    return _rows_to_transactions(path, source_type, headers, rows, column_mapping)
-
-
-def _find_header_row(grid: list[list[Any]]) -> int:
-    """Index of the header row: the first row (within the first 20) that looks like column
-    names, so title/preamble rows above the table are skipped. Defaults to the first non-empty row."""
-    first_non_empty = next((i for i, r in enumerate(grid) if any(c is not None and str(c).strip() for c in r)), 0)
-    for i, row in enumerate(grid[:20]):
-        labels = [str(c).strip() for c in row if c is not None and str(c).strip()]
-        if len(labels) >= 2 and len(detect_columns(labels)) >= 2:
-            return i
-    return first_non_empty
-
-
-def parse_excel(path: Path, source_type: SourceType = SourceType.GL,
-                column_mapping: dict[str, str] | None = None,
-                sheet_name: str | None = None) -> tuple[Source, list[Transaction]]:
-    """Parse an Excel file into a Source and list of Transactions."""
-    import openpyxl
-
-    path = Path(path)
-    wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
-    try:
-        ws = wb[sheet_name] if sheet_name else wb.active
-        grid = [list(r) for r in ws.iter_rows(values_only=True)]
-    finally:
-        wb.close()
-
-    if not grid:
-        raise ValueError("The Excel sheet is empty.")
-    h_idx = _find_header_row(grid)
-    headers = [str(c).strip() if c is not None and str(c).strip() else f"Col_{i}"
-               for i, c in enumerate(grid[h_idx], 1)]
-    rows = []
-    for raw in grid[h_idx + 1:]:
-        if all(v is None or (isinstance(v, str) and not v.strip()) for v in raw):
+    lines = [ln for ln in text.splitlines()[:80] if ln.strip()]
+    best, best_score = ",", 0
+    for d in (",", ";", "\t", "|"):
+        counts = [ln.count(d) for ln in lines if ln.count(d) > 0]
+        if not counts:
             continue
-        rows.append(dict(zip(headers, raw)))
-    rows = _drop_repeated_headers(headers, rows)
-    return _rows_to_transactions(path, source_type, headers, rows, column_mapping)
+        modal = max(set(counts), key=counts.count)
+        score = modal * counts.count(modal)       # a consistent column count across many lines
+        if score > best_score:
+            best, best_score = d, score
+    return [list(r) for r in csv.reader(io.StringIO(text, newline=""), delimiter=best)]
 
 
-def parse_pdf(path: Path, source_type: SourceType = SourceType.GL,
-              column_mapping: dict[str, str] | None = None) -> tuple[Source, list[Transaction]]:
-    """Parse a text-based PDF containing tables. (Scanned PDFs need OCR, which is not implemented.)"""
-    path = Path(path)
+def _pdf_table(path: Path) -> tuple[list[str], list[dict]]:
     try:
         import pdfplumber
     except ImportError:
@@ -377,7 +425,6 @@ def parse_pdf(path: Path, source_type: SourceType = SourceType.GL,
 
     all_rows: list[dict] = []
     all_headers: list[str] | None = None
-
     with pdfplumber.open(path) as pdf:
         for page in pdf.pages:
             for table in page.extract_tables():
@@ -390,27 +437,111 @@ def parse_pdf(path: Path, source_type: SourceType = SourceType.GL,
                     if all(v is None or str(v).strip() == "" for v in row):
                         continue
                     all_rows.append({h: (row[i] if i < len(row) else None) for i, h in enumerate(headers)})
-
     if not all_rows:
         raise ValueError("No tables found in PDF. Scanned/image-only PDFs are not supported (OCR is not implemented).")
-
-    return _rows_to_transactions(path, source_type, all_headers or [], _drop_repeated_headers(all_headers or [], all_rows),
-                                 column_mapping)
+    return all_headers or [], _drop_repeated_headers(all_headers or [], all_rows)
 
 
-def parse_file(path: Path, source_type: SourceType = SourceType.GL,
-               column_mapping: dict[str, str] | None = None) -> tuple[Source, list[Transaction]]:
-    """Parse a file based on its extension."""
+def _excel_grid(path: Path, sheet_name: str | None = None) -> tuple[list[list[Any]], str]:
+    import openpyxl
+
+    wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
+    try:
+        ws = wb[sheet_name] if sheet_name else wb.active
+        return [list(r) for r in ws.iter_rows(values_only=True)], ws.title
+    finally:
+        wb.close()
+
+
+def read_table_ex(path: Path, sheet_name: str | None = None) -> tuple[list[str], list[dict], HeaderResult]:
+    """Read any supported file into ``(headers, rows, header_result)``. The header row is found by the ensemble
+    detector in :mod:`yoraito_recon.header_detector`, so account-detail blocks above the table are skipped."""
     path = Path(path)
     suffix = path.suffix.lower()
-
+    if suffix == ".pdf":
+        headers, rows = _pdf_table(path)
+        return headers, rows, HeaderResult(0, "high")
+    if suffix == ".xls":
+        raise ValueError("Legacy .xls files not supported. Save as .xlsx first.")
     if suffix == ".csv":
-        return parse_csv(path, source_type, column_mapping)
-    elif suffix == ".pdf":
-        return parse_pdf(path, source_type, column_mapping)
-    elif suffix in (".xlsx", ".xls"):
-        if suffix == ".xls":
-            raise ValueError("Legacy .xls files not supported. Save as .xlsx first.")
-        return parse_excel(path, source_type, column_mapping)
+        grid = _csv_grid(path)
+        kwargs = {"csv_path": str(path)}
+    elif suffix == ".xlsx":
+        grid, title = _excel_grid(path, sheet_name)
+        kwargs = {"xlsx_path": str(path), "sheet_name": title}
     else:
         raise ValueError(f"Unsupported file format: {suffix}")
+    if not grid or all(_is_blank(r) for r in grid):
+        raise ValueError("The file is empty.")
+    header = detect_header_row(grid, detect_columns, **kwargs)
+    headers, rows = _grid_to_table(grid, header)
+    return headers, rows, header
+
+
+def read_table(path: Path, sheet_name: str | None = None) -> tuple[list[str], list[dict], int]:
+    """Like :func:`read_table_ex` but returns just the 0-based header row index."""
+    headers, rows, header = read_table_ex(path, sheet_name)
+    return headers, rows, header.row
+
+
+# --------------------------------------------------------------------------
+# Public parse functions
+# --------------------------------------------------------------------------
+
+def parse_file(path: Path, source_type: SourceType = SourceType.GL,
+               column_mapping: dict[str, str] | None = None,
+               sheet_name: str | None = None) -> tuple[Source, list[Transaction]]:
+    """Parse a file (CSV, .xlsx or text PDF) into a Source and its Transactions."""
+    path = Path(path)
+    headers, rows, _ = read_table_ex(path, sheet_name)
+    return _rows_to_transactions(path, source_type, headers, rows, column_mapping)
+
+
+def parse_csv(path: Path, source_type: SourceType = SourceType.GL,
+              column_mapping: dict[str, str] | None = None) -> tuple[Source, list[Transaction]]:
+    """Parse a CSV file into a Source and list of Transactions."""
+    return parse_file(Path(path), source_type, column_mapping)
+
+
+def parse_excel(path: Path, source_type: SourceType = SourceType.GL,
+                column_mapping: dict[str, str] | None = None,
+                sheet_name: str | None = None) -> tuple[Source, list[Transaction]]:
+    """Parse an Excel file into a Source and list of Transactions."""
+    return parse_file(Path(path), source_type, column_mapping, sheet_name)
+
+
+def parse_pdf(path: Path, source_type: SourceType = SourceType.GL,
+              column_mapping: dict[str, str] | None = None) -> tuple[Source, list[Transaction]]:
+    """Parse a text-based PDF containing tables. (Scanned PDFs need OCR, which is not implemented.)"""
+    return parse_file(Path(path), source_type, column_mapping)
+
+
+def preview_file(path: Path, source_type: SourceType = SourceType.GL,
+                 column_mapping: dict[str, str] | None = None, sample: int = 5) -> dict:
+    """Show how a file would be read, without saving anything.
+
+    Returns the headers, the auto-detected mapping, the mapping actually used, a few raw rows, a few parsed
+    transactions, statistics (row count, date range, totals) and the parser's warnings.
+    """
+    path = Path(path)
+    headers, rows, header = read_table_ex(path)
+    detected = detect_columns(headers)
+    source, txns = _rows_to_transactions(path, source_type, headers, rows, column_mapping)
+    dates = sorted(t.date for t in txns if _is_iso_date(t.date))
+    return {
+        "headers": headers,
+        "header_row": header.row + 1,
+        "header_confidence": header.confidence,
+        "header_engines": header.votes,
+        "detected": detected,
+        "mapping": source.column_mapping,
+        "fields": FIELD_LABELS,
+        "raw_sample": [{h: _text(r.get(h))[:40] for h in headers} for r in rows[:sample]],
+        "parsed_sample": [{"date": t.date, "amount": t.amount, "reference": t.reference, "vendor": t.vendor,
+                           "settlement_date": t.settlement_date, "gross_amount": t.gross_amount} for t in txns[:sample]],
+        "stats": {"rows": len(txns), "date_min": dates[0] if dates else None, "date_max": dates[-1] if dates else None,
+                  "amount_total": round(sum(t.amount for t in txns), 2),
+                  "credits": sum(1 for t in txns if t.amount > 0), "debits": sum(1 for t in txns if t.amount < 0),
+                  "zero_amounts": sum(1 for t in txns if t.amount == 0)},
+        "warnings": source.warnings,
+    }

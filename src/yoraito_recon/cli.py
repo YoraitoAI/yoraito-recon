@@ -19,16 +19,12 @@ def _fmt_txn(t: dict) -> str:
 
 
 def _read_headers(path: Path) -> list[str]:
-    if path.suffix.lower() == ".csv":
-        with open(path, "r", encoding="utf-8-sig", newline="") as f:
-            return next(csv.reader(f), [])
-    import openpyxl
-    wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
+    """Headers of the real table (skipping any preamble), found by the header detector."""
+    from .parser import read_table
     try:
-        first = next(wb.active.iter_rows(values_only=True), ())
-    finally:
-        wb.close()
-    return [str(c) for c in first if c is not None]
+        return read_table(path)[0]
+    except (ValueError, ImportError, OSError) as e:
+        raise workflow.ReconError(str(e))
 
 
 def _read_accounts(path: str) -> list[str]:
@@ -61,12 +57,21 @@ def build_parser() -> argparse.ArgumentParser:
     dc = sub.add_parser("detect-columns", help="Auto-detect column mapping")
     dc.add_argument("file", help="CSV or Excel file")
 
+    pv = sub.add_parser("preview", help="Show how a file would be read (header row, columns, sample rows)")
+    pv.add_argument("file")
+    pv.add_argument("--type", default="gl", choices=["gl", "bank", "subledger", "processor"])
+
     mt = sub.add_parser("match", parents=[common], help="Run matching engine across all sources")
     mt.add_argument("--amount-tolerance", type=float, default=0.01)
     mt.add_argument("--date-tolerance", type=int, default=3)
     mt.add_argument("--vendor-threshold", type=float, default=0.8)
     mt.add_argument("--ignore-sign", action="store_true", help="Compare absolute amounts (a debit can match a credit)")
     mt.add_argument("--name", default="", help="Name for this reconciliation in the history")
+    mt.add_argument("--engine", default="rules", choices=["rules", "probabilistic"],
+                    help="'probabilistic' adds a Splink pass after the rules (pip install \"yoraito-recon[probabilistic]\")")
+    mt.add_argument("--min-probability", type=float, default=0.7, help="Match probability needed by the probabilistic pass")
+    mt.add_argument("--totals-tolerance", type=float, default=0.1,
+                    help="Totals that differ by less than this percent count as 'close' (e.g. 2.5 absorbs gateway fees)")
 
     ex = sub.add_parser("exceptions", parents=[common], help="List exceptions")
     ex.add_argument("--status", default=None, choices=["open", "resolved", "dismissed"])
@@ -87,6 +92,9 @@ def build_parser() -> argparse.ArgumentParser:
     xl = sub.add_parser("excel", parents=[common], help="Export the reconciliation workbook (.xlsx)")
     xl.add_argument("--out", default=None, help="Output file (default: a generated name in the current directory)")
     xl.add_argument("--history-id", default=None, help="Export a saved reconciliation from the history instead of the current one")
+
+    dp = sub.add_parser("duplicates", parents=[common], help="Find items entered twice within a source")
+    dp.add_argument("--min-probability", type=float, default=0.85)
 
     hs = sub.add_parser("history", parents=[common], help="List saved reconciliations")
     hs.add_argument("--delete", metavar="ID", default=None, help="Delete a saved reconciliation")
@@ -161,10 +169,24 @@ def _dispatch(args, parser) -> int | None:
             print(f"  {field}: {header}")
         print(f"\nUnmapped headers: {[h for h in headers if h not in mapping.values()]}")
 
+    elif args.cmd == "preview":
+        p = workflow.preview(args.file, args.type)
+        print(f"Table found on line {p['header_row']} (header confidence: {p['header_confidence']}; engines: {p['header_engines']})")
+        st = p["stats"]
+        print(f"{st['rows']} rows, dates {st['date_min']} -> {st['date_max']}, {st['credits']} positive / {st['debits']} negative amounts")
+        print("Columns used:")
+        for field, header in p["mapping"].items():
+            print(f"  {field}: {header}")
+        for w in p["warnings"]:
+            print(f"  note: {w}")
+        for row in p["parsed_sample"][:3]:
+            print("  e.g.", row)
+
     elif args.cmd == "match":
         with ReconStore(store_path) as store:
             r = workflow.run_reconciliation(store, args.amount_tolerance, args.date_tolerance, args.vendor_threshold,
-                                            args.ignore_sign, args.name)
+                                            args.ignore_sign, args.name, args.engine, args.min_probability,
+                                            args.totals_tolerance)
         s = r["summary"]
         print(f"Sources: {s['sources']}")
         for src in r["sources"]:
@@ -174,6 +196,8 @@ def _dispatch(args, parser) -> int | None:
         print(f"Unmatched: {s['unmatched_transactions']}")
         print(f"Exceptions: {s['exceptions']} (open: {s['open_exceptions']})")
         print(f"Match rate: {s['match_rate']:.1f}%")
+        for note in s.get("notes", []):
+            print(f"Note: {note}")
 
     elif args.cmd == "exceptions":
         with ReconStore(store_path) as store:
@@ -228,6 +252,17 @@ def _dispatch(args, parser) -> int | None:
         out = Path(args.out or filename)
         out.write_bytes(data)
         print(f"Reconciliation workbook written to {out}")
+
+    elif args.cmd == "duplicates":
+        with ReconStore(store_path) as store:
+            found = workflow.find_duplicates(store, args.min_probability)["duplicates"]
+        if not found:
+            print("No possible duplicates found.")
+        for d in found:
+            a, b = d["a"], d["b"]
+            print(f"  [{d['source_name']}] {d['probability']:.0%} ({d['method']}): "
+                  f"{a['date']} {a['amount']:,.2f} {a['reference'] or a['vendor']}  <->  "
+                  f"{b['date']} {b['amount']:,.2f} {b['reference'] or b['vendor']}")
 
     elif args.cmd == "history":
         with ReconStore(store_path) as store:

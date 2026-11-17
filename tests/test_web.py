@@ -51,7 +51,7 @@ def test_results_shape_is_what_the_ui_reads():
     """The UI (index.html) reads exactly these keys; this pins the API/UI contract."""
     seed()
     r = client.post("/api/match").json()
-    assert set(r) == {"sources", "summary", "match_groups", "unmatched", "exceptions"}
+    assert set(r) == {"sources", "summary", "match_groups", "unmatched", "out_of_scope", "exceptions", "totals"}
     for key in ("has_run", "stale", "sources", "total_transactions", "match_groups", "matched_transactions",
                 "unmatched_transactions", "exceptions", "open_exceptions", "match_rate"):
         assert key in r["summary"]

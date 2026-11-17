@@ -9,7 +9,7 @@ from yoraito_recon import workflow
 from yoraito_recon.storage import ReconStore
 
 ROOT = Path(__file__).resolve().parent.parent / "samples" / "scenarios"
-TYPES = {"gl.csv": "gl", "bank.csv": "bank", "subledger.csv": "subledger"}
+TYPES = {"gl.csv": "gl", "bank.csv": "bank", "subledger.csv": "subledger", "bookings.csv": "gl", "razorpay.csv": "processor"}
 
 # folder -> (ignore_sign, groups by type, matched, total, open exceptions, exception types)
 EXPECTED = {
@@ -21,6 +21,8 @@ EXPECTED = {
     "5-many-to-many": (False, {"combination": 1}, 4, 4, 0, {}),
     "6-three-way": (False, {"exact": 4}, 10, 11, 1, {"unmatched": 1}),
     "7-opposite-signs": (False, {}, 0, 6, 6, {"unmatched": 6}),
+    # not one-to-one at all: the real reconciliation is the Totals tab (see tests/test_totals.py)
+    "8-razorpay-three-way": (False, {"partial": 2}, 6, 30, 0, {}),   # 3 bank withdrawals out of scope; totals explain the rest
 }
 
 

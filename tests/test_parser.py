@@ -62,8 +62,10 @@ def test_parse_csv_debit_credit(tmp_path):
     path.write_text(csv_content)
     source, txns = parse_csv(path, SourceType.BANK)
     assert len(txns) == 2
-    assert txns[0].amount == 1000.0  # debit - credit
-    assert txns[1].amount == -500.0
+    assert txns[0].amount == -1000.0  # a bank 'debit' is money out; deposits are positive
+    assert txns[1].amount == 500.0
+    _, gl = parse_csv(path, SourceType.GL)          # a ledger debit to cash is a receipt
+    assert [t.amount for t in gl] == [1000.0, -500.0]
 
 
 def test_vendor_falls_back_to_description(tmp_path):
