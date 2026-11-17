@@ -19,7 +19,7 @@ import duckdb
 from .models import Source, Transaction, MatchGroup, Exception_
 
 # Columns stored as JSON text that are decoded when read back.
-_JSON_COLUMNS = {"raw_data", "match_criteria", "suggested_matches", "params", "summary"}
+_JSON_COLUMNS = {"raw_data", "match_criteria", "suggested_matches", "params", "summary", "sources", "snapshot"}
 
 
 def default_db_path() -> str:
@@ -136,6 +136,21 @@ class ReconStore:
                 summary JSON
             )
         """)
+        # Permanent record of every reconciliation: survives "start new" / reset of the working data.
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS history (
+                id VARCHAR PRIMARY KEY,
+                name VARCHAR NOT NULL,
+                run_id VARCHAR,
+                created_at TIMESTAMP NOT NULL,
+                updated_at TIMESTAMP,
+                signature VARCHAR,
+                params JSON,
+                summary JSON,
+                sources JSON,
+                snapshot JSON
+            )
+        """)
 
     # -- transaction helper -----------------------------------------------
 
@@ -239,6 +254,56 @@ class ReconStore:
                 [status, resolved_by or "user", datetime.now().isoformat(), resolution or "", exception_id])
         return True
 
+    # -- history -----------------------------------------------------------
+
+    def save_history(self, entry: dict) -> None:
+        """Insert or replace a history entry (keys: id, name, run_id, created_at, updated_at,
+        signature, params, summary, sources, snapshot)."""
+        self.conn.execute(
+            "INSERT OR REPLACE INTO history (id, name, run_id, created_at, updated_at, signature, params, "
+            "summary, sources, snapshot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [entry["id"], entry["name"], entry.get("run_id"), entry["created_at"], entry.get("updated_at"),
+             entry.get("signature"), json.dumps(entry.get("params") or {}), json.dumps(entry.get("summary") or {}),
+             json.dumps(entry.get("sources") or [], default=str), json.dumps(entry.get("snapshot") or {}, default=str)])
+
+    def list_history(self) -> list[dict]:
+        """All history entries, newest first, without the (large) snapshot."""
+        return self._fetch("SELECT id, name, run_id, created_at, updated_at, signature, params, summary, sources "
+                           "FROM history ORDER BY created_at DESC, id DESC")
+
+    def get_history(self, history_id: str) -> dict | None:
+        rows = self._fetch("SELECT * FROM history WHERE id = ?", [history_id])
+        return rows[0] if rows else None
+
+    def find_history(self, signature: str, params: dict) -> dict | None:
+        """Most recent entry for the same sources + settings (used to avoid duplicate entries)."""
+        for row in self._fetch("SELECT id, params, signature FROM history WHERE signature = ? "
+                               "ORDER BY created_at DESC, id DESC", [signature]):
+            if row["params"] == params:
+                return row
+        return None
+
+    def get_history_for_run(self, run_id: str) -> dict | None:
+        rows = self._fetch("SELECT * FROM history WHERE run_id = ? ORDER BY created_at DESC LIMIT 1", [run_id])
+        return rows[0] if rows else None
+
+    def rename_history(self, history_id: str, name: str) -> bool:
+        if self.get_history(history_id) is None:
+            return False
+        self.conn.execute("UPDATE history SET name = ? WHERE id = ?", [name, history_id])
+        return True
+
+    def delete_history(self, history_id: str | None = None) -> int:
+        """Delete one history entry, or all of them when ``history_id`` is None. Returns the count removed."""
+        if history_id is None:
+            n = self.conn.execute("SELECT COUNT(*) FROM history").fetchone()[0]
+            self.conn.execute("DELETE FROM history")
+            return n
+        if self.get_history(history_id) is None:
+            return 0
+        self.conn.execute("DELETE FROM history WHERE id = ?", [history_id])
+        return 1
+
     def save_ai_explanation(self, exception_id: str, explanation: str) -> None:
         self.conn.execute("UPDATE exceptions SET ai_explanation = ? WHERE id = ?", [explanation, exception_id])
 
@@ -264,10 +329,13 @@ class ReconStore:
         self._in_transaction(_delete)
         return True
 
-    def reset_all(self) -> None:
-        """Delete every row in every table."""
+    def reset_all(self, include_history: bool = True) -> None:
+        """Delete the working data (sources, transactions, results) and, by default, the history too."""
         def _reset():
-            for table in ("match_group_members", "match_groups", "exceptions", "runs", "transactions", "sources"):
+            tables = ["match_group_members", "match_groups", "exceptions", "runs", "transactions", "sources"]
+            if include_history:
+                tables.append("history")
+            for table in tables:
                 self.conn.execute(f"DELETE FROM {table}")
         self._in_transaction(_reset)
 

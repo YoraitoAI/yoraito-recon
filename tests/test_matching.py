@@ -21,7 +21,11 @@ def test_normalize_ref():
 
 def test_vendor_similarity():
     assert _vendor_similarity("Acme Corp", "Acme Corp") == 1.0
-    assert _vendor_similarity("Acme", "Acme Corp") == 0.8
+    # legal suffixes and punctuation are ignored
+    assert _vendor_similarity("Acme", "Acme Corp") == 1.0
+    assert _vendor_similarity("ACME Corporation", "Acme Corp.") == 1.0
+    # one name containing the other is a strong but not perfect match
+    assert _vendor_similarity("Acme", "Acme Global") == 0.8
     assert _vendor_similarity("", "Acme") == 0.0
 
 

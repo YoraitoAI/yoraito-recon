@@ -109,13 +109,14 @@ def health():
 
 @app.get("/api/ai/status")
 def ai_status():
-    """Is an AI provider configured? (Never returns keys.)"""
-    from yoraito_recon.llm import check_llm_available
-    info = check_llm_available()
+    """Is an AI provider configured? Reads the environment only (no network probe, never returns keys)."""
+    provider = os.environ.get("YORAITO_AI_PROVIDER", "").strip().lower()
+    has_key = bool(os.environ.get("YORAITO_AI_API_KEY") or os.environ.get("YORAITO_AI_BASE_URL"))
+    configured = provider in ("openai", "anthropic", "ollama") or (not provider and has_key)
     return {
-        "configured": info["configured"],
-        "provider": os.environ.get("YORAITO_AI_PROVIDER", "") or None,
-        "hint": None if info["configured"] else
+        "configured": configured,
+        "provider": provider or ("openai" if configured else None),
+        "hint": None if configured else
         "AI is off. Set YORAITO_AI_PROVIDER (openai, anthropic or ollama) before starting the app.",
     }
 
@@ -156,9 +157,10 @@ def api_delete_source(source_id: str):
 
 @app.post("/api/match")
 def api_match(amount_tolerance: float = Form(0.01), date_tolerance: int = Form(3),
-              vendor_threshold: float = Form(0.8)):
+              vendor_threshold: float = Form(0.8), ignore_sign: bool = Form(False), name: str = Form("")):
     with _store() as store:
-        return _run(workflow.run_reconciliation, store, amount_tolerance, date_tolerance, vendor_threshold)
+        return _run(workflow.run_reconciliation, store, amount_tolerance, date_tolerance, vendor_threshold,
+                    ignore_sign, name)
 
 
 @app.get("/api/results")
@@ -233,6 +235,63 @@ def api_report():
     return PlainTextResponse(text, headers={"Content-Disposition": 'attachment; filename="reconciliation-report.txt"'})
 
 
+_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _xlsx_response(filename: str, data: bytes) -> Response:
+    return Response(data, media_type=_XLSX, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@app.get("/api/export/excel")
+def api_export_excel():
+    """The reconciliation workbook (.xlsx) for the current results."""
+    with _store() as store:
+        filename, data = _run(workflow.build_excel, store)
+    return _xlsx_response(filename, data)
+
+
+# -- history -------------------------------------------------------------
+
+@app.get("/api/history")
+def api_history():
+    with _store() as store:
+        return {"history": workflow.list_history(store)}
+
+
+@app.get("/api/history/{history_id}")
+def api_history_entry(history_id: str):
+    with _store() as store:
+        entry = _run(workflow.get_history_entry, store, history_id)
+    entry["results"] = entry.pop("snapshot")
+    return entry
+
+
+@app.get("/api/history/{history_id}/excel")
+def api_history_excel(history_id: str):
+    with _store() as store:
+        filename, data = _run(workflow.build_excel, store, history_id)
+    return _xlsx_response(filename, data)
+
+
+@app.post("/api/history/{history_id}/rename")
+def api_history_rename(history_id: str, name: str = Form(...)):
+    with _store() as store:
+        return _run(workflow.rename_history_entry, store, history_id, name)
+
+
+@app.delete("/api/history")
+def api_history_delete_all():
+    with _store() as store:
+        return {"deleted": store.delete_history()}
+
+
+@app.delete("/api/history/{history_id}")
+def api_history_delete(history_id: str):
+    with _store() as store:
+        _run(workflow.delete_history_entry, store, history_id)
+    return {"deleted": history_id}
+
+
 @app.get("/api/evidence")
 def api_evidence():
     with _workdir() as workdir, _store() as store:
@@ -245,13 +304,16 @@ def api_evidence():
 # -- maintenance ---------------------------------------------------------
 
 @app.post("/api/reset")
-def api_reset(confirm: str = Form("")):
-    """Delete ALL sources, transactions and results. Requires confirm=yes."""
+def api_reset(confirm: str = Form(""), include_history: str = Form("no")):
+    """Clear the working data (sources, transactions, results). Requires confirm=yes.
+
+    The history is kept unless include_history=yes.
+    """
     if confirm != "yes":
-        raise HTTPException(status_code=400, detail="Send confirm=yes to delete all data.")
+        raise HTTPException(status_code=400, detail="Send confirm=yes to delete the data.")
     with _store() as store:
-        store.reset_all()
-    return {"reset": True}
+        store.reset_all(include_history=(include_history == "yes"))
+    return {"reset": True, "history_deleted": include_history == "yes"}
 
 
 def main():

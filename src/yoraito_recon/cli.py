@@ -65,6 +65,8 @@ def build_parser() -> argparse.ArgumentParser:
     mt.add_argument("--amount-tolerance", type=float, default=0.01)
     mt.add_argument("--date-tolerance", type=int, default=3)
     mt.add_argument("--vendor-threshold", type=float, default=0.8)
+    mt.add_argument("--ignore-sign", action="store_true", help="Compare absolute amounts (a debit can match a credit)")
+    mt.add_argument("--name", default="", help="Name for this reconciliation in the history")
 
     ex = sub.add_parser("exceptions", parents=[common], help="List exceptions")
     ex.add_argument("--status", default=None, choices=["open", "resolved", "dismissed"])
@@ -81,6 +83,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     ev = sub.add_parser("evidence", parents=[common], help="Export evidence pack (JSON + ZIP)")
     ev.add_argument("--out", default="evidence", help="Output path without extension")
+
+    xl = sub.add_parser("excel", parents=[common], help="Export the reconciliation workbook (.xlsx)")
+    xl.add_argument("--out", default=None, help="Output file (default: a generated name in the current directory)")
+    xl.add_argument("--history-id", default=None, help="Export a saved reconciliation from the history instead of the current one")
+
+    hs = sub.add_parser("history", parents=[common], help="List saved reconciliations")
+    hs.add_argument("--delete", metavar="ID", default=None, help="Delete a saved reconciliation")
 
     coa = sub.add_parser("coa-suggest", help="Suggest chart-of-accounts mappings")
     coa.add_argument("file_a", help="Source A accounts (CSV, first column)")
@@ -154,7 +163,8 @@ def _dispatch(args, parser) -> int | None:
 
     elif args.cmd == "match":
         with ReconStore(store_path) as store:
-            r = workflow.run_reconciliation(store, args.amount_tolerance, args.date_tolerance, args.vendor_threshold)
+            r = workflow.run_reconciliation(store, args.amount_tolerance, args.date_tolerance, args.vendor_threshold,
+                                            args.ignore_sign, args.name)
         s = r["summary"]
         print(f"Sources: {s['sources']}")
         for src in r["sources"]:
@@ -211,6 +221,26 @@ def _dispatch(args, parser) -> int | None:
         with ReconStore(store_path) as store:
             zip_path = generate_evidence_pack(store, args.out)
         print(f"Evidence pack exported to {zip_path}")
+
+    elif args.cmd == "excel":
+        with ReconStore(store_path) as store:
+            filename, data = workflow.build_excel(store, args.history_id)
+        out = Path(args.out or filename)
+        out.write_bytes(data)
+        print(f"Reconciliation workbook written to {out}")
+
+    elif args.cmd == "history":
+        with ReconStore(store_path) as store:
+            if args.delete:
+                workflow.delete_history_entry(store, args.delete)
+                print(f"Deleted {args.delete}")
+                return
+            entries = workflow.list_history(store)
+        if not entries:
+            print("No saved reconciliations yet.")
+        for h in entries:
+            files = ", ".join(s["file_name"] for s in h["sources"])
+            print(f"  {h['id']}  {h['name']}  [{h['match_rate']}% matched, {h['open_exceptions']} open]  {files}")
 
     elif args.cmd == "coa-suggest":
         from .coa import suggest_mapping

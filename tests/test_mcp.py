@@ -12,7 +12,7 @@ from yoraito_recon.mcp_server import mcp
 EXPECTED_TOOLS = {
     "recon_ingest", "recon_match", "recon_exceptions", "recon_summary", "recon_resolve_exception",
     "recon_suggest_columns", "recon_suggest_matches", "recon_explain_exception", "recon_detect_anomalies",
-    "recon_generate_rules", "recon_report",
+    "recon_generate_rules", "recon_report", "recon_history", "recon_export_excel",
 }
 
 

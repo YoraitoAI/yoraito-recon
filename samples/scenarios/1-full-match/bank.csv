@@ -1,0 +1,7 @@
+Date,Reference,Vendor,Description,Amount
+2026-11-02,INV-2001,ACME CORP,Payment,1500.00
+2026-11-04,inv 2002,Globex Inc,Wire,2750.00
+2026-11-04,INV-2003,Initech,ACH,640.25
+2026-11-05,INV2004,Umbrella LLC,Wire,8200.00
+2026-11-08,INV-2005,Stark Industries,ACH,430.10
+2026-11-09,INV-2006,Wayne Enterprises,Check,975.00

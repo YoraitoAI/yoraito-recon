@@ -1,0 +1,4 @@
+Date,Reference,Vendor,Description,Amount
+2026-11-02,INV-6001,Acme Corp,Payment,1500.00
+2026-11-03,INV-6002,Globex Inc,Wire,2750.00
+2026-11-05,INV-6003,Initech,ACH,640.25

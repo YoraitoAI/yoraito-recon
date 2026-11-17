@@ -1,0 +1,11 @@
+Date,Reference,Vendor,Description,Amount
+2026-11-02,INV-5001,Acme Corp,Payment,1500.00
+2026-11-03,INV-5002,Initech,ACH,640.25
+2026-11-05,,Globex Inc wire,Wire,2750.00
+2026-11-05,,Stark Industries,Payment 1 of 3,1000.00
+2026-11-06,,Stark Industries,Payment 2 of 3,1200.00
+2026-11-07,,Stark Industries,Payment 3 of 3,800.00
+2026-11-07,,Lockbox deposit,Batch deposit,3200.00
+2026-11-24,,Raviga,Advisory,780.00
+2026-11-11,,Aviato,Hardware,515.00
+2026-11-12,,Unknown deposit,Cash,333.33

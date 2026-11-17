@@ -5,302 +5,633 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>yoraito-recon — Account Reconciliation</title>
 <style>
-  :root { --bg:#f5f6fa; --card:#fff; --ink:#1a1a2e; --muted:#667; --brand:#4361ee; --brand-d:#3a56d4;
-          --ok:#d4edda; --bad:#f8d7da; --warn:#fff3cd; --line:#e2e4ee; }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: var(--bg); color: var(--ink); }
-  .container { max-width: 1150px; margin: 0 auto; padding: 20px; }
-  header { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom: 18px; }
-  header h1 { font-size: 1.6rem; }
-  .subtitle { color: var(--muted); font-size: .9rem; }
-  .card { background: var(--card); border-radius: 10px; padding: 18px; margin-bottom: 16px; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
-  .card h2 { font-size: 1.05rem; color: var(--brand); margin-bottom: 10px; }
-  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; }
-  label { display:flex; flex-direction:column; font-size:.78rem; color:var(--muted); gap:3px; }
-  input, select { padding:8px; border:1px solid #ccd; border-radius:6px; font-size:.9rem; }
-  input[type=number] { width: 110px; }
-  .btn { background:var(--brand); color:#fff; border:none; padding:9px 18px; border-radius:7px; cursor:pointer; font-size:.9rem; }
-  .btn:hover { background:var(--brand-d); }
-  .btn:disabled { opacity:.5; cursor:not-allowed; }
-  .btn.sec { background:#6c757d; } .btn.danger { background:#c0392b; } .btn.small { padding:4px 10px; font-size:.78rem; }
-  .badge { display:inline-block; padding:2px 8px; border-radius:10px; font-size:.72rem; background:#e9ecef; }
-  .badge.on { background:var(--ok); } .badge.off { background:var(--warn); }
-  table { width:100%; border-collapse:collapse; margin-top:8px; }
-  th, td { border:1px solid var(--line); padding:7px 8px; text-align:left; font-size:.84rem; vertical-align:top; }
-  th { background:#f0f1f7; }
-  td.num, th.num { text-align:right; font-variant-numeric: tabular-nums; }
-  .stats { display:flex; gap:12px; flex-wrap:wrap; margin-bottom:14px; }
-  .stat { background:var(--card); border-radius:8px; padding:12px 16px; text-align:center; min-width:105px; box-shadow:0 1px 4px rgba(0,0,0,.08); }
-  .stat b { display:block; font-size:1.6rem; color:var(--brand); } .stat span { font-size:.75rem; color:var(--muted); }
-  .tabs { display:flex; gap:4px; margin-bottom:10px; flex-wrap:wrap; }
-  .tab { background:#e3e5ef; border:none; padding:9px 16px; border-radius:6px 6px 0 0; cursor:pointer; }
-  .tab.active { background:var(--card); font-weight:bold; box-shadow:0 -2px 0 var(--brand) inset; }
-  .pane { display:none; } .pane.active { display:block; }
-  .banner { padding:10px 14px; border-radius:8px; margin-bottom:12px; background:var(--warn); font-size:.88rem; }
-  .banner.err { background:var(--bad); } .banner.ok { background:var(--ok); }
-  .warnings { color:#8a5a00; font-size:.78rem; margin-top:3px; }
-  .chips span { display:inline-block; background:#eef; border-radius:8px; padding:1px 7px; margin:2px 3px 0 0; font-size:.72rem; }
-  tr.matched td { background:var(--ok); } tr.unmatched td { background:var(--bad); } tr.exc-resolved td, tr.exc-dismissed td { background:#eee; color:#777; }
-  .txn { white-space:nowrap; } .explain { margin-top:6px; font-size:.8rem; background:#eef; padding:6px 8px; border-radius:6px; white-space:pre-wrap; }
-  .actions { display:flex; gap:5px; flex-wrap:wrap; }
-  #toast { position:fixed; right:16px; bottom:16px; max-width:420px; padding:10px 14px; border-radius:8px; background:#222; color:#fff; font-size:.88rem; display:none; z-index:10; }
-  .muted { color:var(--muted); font-size:.85rem; }
+  :root { --bg:#f4f5fa; --card:#fff; --ink:#1a1d33; --muted:#6a6f87; --brand:#4361ee; --brand-d:#3550d8; --brand-l:#eef1ff;
+          --ok:#1e8e4a; --ok-bg:#e3f4e6; --bad:#c0392b; --bad-bg:#fdeaea; --warn:#8a5a00; --warn-bg:#fff4d6;
+          --line:#e3e5f0; --side:#14172b; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  [hidden] { display:none !important; }
+  body { font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif; background:var(--bg); color:var(--ink); font-size:14.5px; line-height:1.45; }
+  .app { display:flex; min-height:100vh; }
+  /* sidebar */
+  .sidebar { width:230px; background:var(--side); color:#cfd3ee; padding:22px 14px; display:flex; flex-direction:column; gap:22px; position:sticky; top:0; height:100vh; flex-shrink:0; }
+  .brand { font-size:1.25rem; font-weight:700; color:#fff; padding:0 8px; letter-spacing:.2px; } .brand span { color:#8ea2ff; }
+  .nav { display:flex; flex-direction:column; gap:4px; }
+  .nav a { display:flex; align-items:center; gap:10px; padding:10px 12px; border-radius:8px; color:#cfd3ee; text-decoration:none; font-weight:500; }
+  .nav a:hover { background:rgba(255,255,255,.07); } .nav a.active { background:var(--brand); color:#fff; }
+  .nav svg { width:18px; height:18px; flex-shrink:0; } .nav .count { margin-left:auto; background:rgba(255,255,255,.18); border-radius:10px; padding:0 8px; font-size:.75rem; }
+  .side-foot { margin-top:auto; font-size:.78rem; color:#9aa0c4; display:flex; flex-direction:column; gap:8px; padding:0 8px; }
+  .badge { display:inline-block; padding:2px 9px; border-radius:10px; font-size:.72rem; background:#e9ecef; color:#333; }
+  .badge.on { background:var(--ok-bg); color:var(--ok); } .badge.off { background:var(--warn-bg); color:var(--warn); }
+  main { flex:1; min-width:0; padding:26px 30px 60px; max-width:1280px; }
+  h1 { font-size:1.6rem; } .lead { color:var(--muted); margin:4px 0 18px; max-width:780px; }
+  /* cards */
+  .card { background:var(--card); border-radius:12px; padding:20px; margin-bottom:18px; box-shadow:0 1px 3px rgba(20,23,43,.07); }
+  .card > h2 { font-size:1.05rem; margin-bottom:4px; display:flex; align-items:center; gap:10px; }
+  .card > .sub { color:var(--muted); font-size:.86rem; margin-bottom:14px; }
+  .num-dot { width:24px; height:24px; border-radius:50%; background:var(--brand); color:#fff; display:inline-flex; align-items:center; justify-content:center; font-size:.8rem; flex-shrink:0; }
+  .num-dot.done { background:var(--ok); }
+  /* stepper */
+  .stepper { display:flex; gap:8px; margin-bottom:18px; flex-wrap:wrap; }
+  .step { flex:1; min-width:150px; background:var(--card); border-radius:10px; padding:10px 14px; border:2px solid transparent; box-shadow:0 1px 3px rgba(20,23,43,.07); }
+  .step b { display:block; font-size:.86rem; } .step span { font-size:.76rem; color:var(--muted); }
+  .step.active { border-color:var(--brand); } .step.done b::before { content:'✓ '; color:var(--ok); }
+  /* forms */
+  label { display:flex; flex-direction:column; font-size:.78rem; color:var(--muted); gap:4px; }
+  input[type=text], input[type=number], select { padding:8px 10px; border:1px solid #cdd1e4; border-radius:7px; font-size:.9rem; background:#fff; color:var(--ink); }
+  input:focus, select:focus, button:focus-visible, summary:focus-visible { outline:2px solid var(--brand); outline-offset:1px; }
+  .row { display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end; }
+  .btn { background:var(--brand); color:#fff; border:none; padding:9px 18px; border-radius:8px; cursor:pointer; font-size:.9rem; font-weight:600; text-decoration:none; display:inline-block; }
+  .btn:hover { background:var(--brand-d); } .btn:disabled { opacity:.45; cursor:not-allowed; }
+  .btn.sec { background:#e6e8f3; color:var(--ink); } .btn.sec:hover { background:#d8dbec; }
+  .btn.danger { background:var(--bad); } .btn.small { padding:4px 10px; font-size:.78rem; } .btn.big { padding:12px 22px; font-size:1rem; }
+  .btn.link { background:none; color:var(--brand); padding:4px 6px; font-weight:500; }
+  .hint { font-size:.78rem; color:var(--muted); font-weight:400; }
+  .presets { display:flex; gap:6px; align-items:center; margin-bottom:12px; flex-wrap:wrap; }
+  .chip-btn { border:1px solid #cdd1e4; background:#fff; border-radius:16px; padding:3px 12px; cursor:pointer; font-size:.8rem; } .chip-btn:hover { background:var(--brand-l); }
+  .check { flex-direction:row; align-items:center; gap:8px; font-size:.86rem; color:var(--ink); }
+  /* dropzone */
+  .drop { border:2px dashed #b9c0e6; border-radius:12px; padding:26px; text-align:center; background:var(--brand-l); cursor:pointer; transition:.15s; }
+  .drop.over { background:#dfe5ff; border-color:var(--brand); } .drop b { color:var(--brand); } .drop p { color:var(--muted); font-size:.84rem; margin-top:4px; }
+  .staged { margin-top:12px; display:flex; flex-direction:column; gap:8px; }
+  .staged-row { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; background:#f8f9fe; border:1px solid var(--line); border-radius:9px; padding:10px; }
+  .staged-row .fname { font-weight:600; min-width:160px; flex:1; word-break:break-all; } .staged-row .err { color:var(--bad); font-size:.8rem; flex-basis:100%; }
+  /* sources */
+  .src-list { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:10px; margin-top:14px; }
+  .src { border:1px solid var(--line); border-radius:10px; padding:12px; background:#fff; }
+  .src h4 { font-size:.95rem; display:flex; justify-content:space-between; gap:8px; align-items:flex-start; word-break:break-word; }
+  .src .meta { color:var(--muted); font-size:.8rem; margin-top:2px; }
+  .tag { display:inline-block; border-radius:6px; padding:1px 8px; font-size:.72rem; font-weight:600; background:var(--brand-l); color:var(--brand); margin-right:4px; }
+  .tag.gl { background:#e8efff; color:#2c4bd6; } .tag.bank { background:#e3f4e6; color:#1e7a43; } .tag.subledger { background:#fff0dc; color:#9a5a00; } .tag.processor { background:#f3e8ff; color:#7a3bc4; }
+  .warnings { color:var(--warn); font-size:.78rem; margin-top:6px; }
+  details.cols { margin-top:6px; font-size:.78rem; color:var(--muted); } details.cols summary { cursor:pointer; }
+  /* banners, stats */
+  .banner { padding:11px 16px; border-radius:10px; margin-bottom:14px; font-size:.9rem; }
+  .banner.ok { background:var(--ok-bg); color:#14562d; } .banner.warn { background:var(--warn-bg); color:var(--warn); } .banner.err { background:var(--bad-bg); color:var(--bad); }
+  .banner b { font-weight:700; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:12px; margin-bottom:16px; }
+  .stat { background:var(--card); border-radius:10px; padding:12px 14px; box-shadow:0 1px 3px rgba(20,23,43,.07); }
+  .stat b { display:block; font-size:1.55rem; color:var(--brand); line-height:1.15; } .stat span { font-size:.76rem; color:var(--muted); }
+  .bar { height:6px; background:#e6e8f3; border-radius:4px; margin-top:6px; overflow:hidden; } .bar i { display:block; height:100%; background:var(--ok); }
+  .toolbar { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:12px; }
+  .toolbar .grow { flex:1; }
+  details.menu { position:relative; display:inline-block; } details.menu summary { list-style:none; cursor:pointer; } details.menu summary::-webkit-details-marker { display:none; }
+  details.menu .pop { position:absolute; right:0; top:110%; background:#fff; border:1px solid var(--line); border-radius:9px; box-shadow:0 6px 20px rgba(20,23,43,.15); padding:6px; z-index:5; min-width:230px; display:flex; flex-direction:column; }
+  details.menu .pop a { padding:8px 10px; border-radius:6px; color:var(--ink); text-decoration:none; font-size:.86rem; } details.menu .pop a:hover { background:var(--brand-l); }
+  /* tabs, tables */
+  .tabs { display:flex; gap:4px; border-bottom:1px solid var(--line); margin-bottom:14px; flex-wrap:wrap; }
+  .tab { background:none; border:none; padding:10px 16px; cursor:pointer; font-size:.92rem; color:var(--muted); border-bottom:3px solid transparent; font-weight:600; }
+  .tab.active { color:var(--brand); border-bottom-color:var(--brand); } .tab .pill { background:var(--bad); color:#fff; border-radius:9px; padding:0 7px; font-size:.7rem; margin-left:6px; }
+  .tablewrap { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { border-bottom:1px solid var(--line); padding:8px 10px; text-align:left; font-size:.84rem; vertical-align:top; }
+  th { background:#f3f4fa; font-weight:600; white-space:nowrap; } td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  tr.g-even td { background:#f4fbf5; } tr.g-odd td { background:#fff; } tr.open td { background:#fff7f7; } tr.closed td { background:#f3f3f3; color:#777; }
+  .m { display:flex; gap:8px; align-items:baseline; white-space:nowrap; } .m .s { font-weight:600; min-width:60px; } .m .amt { font-variant-numeric:tabular-nums; min-width:80px; text-align:right; }
+  .typebadge { display:inline-block; border-radius:6px; padding:1px 8px; font-size:.74rem; font-weight:700; }
+  .typebadge.exact { background:#d4edda; color:#14562d; } .typebadge.fuzzy { background:#fff3cd; color:#7a5200; } .typebadge.partial { background:#e0e7ff; color:#2c3e9e; } .typebadge.combination { background:#f3e8ff; color:#6a2eb0; }
+  .legend { display:flex; gap:14px; flex-wrap:wrap; font-size:.8rem; color:var(--muted); margin-bottom:12px; } .legend div { display:flex; gap:6px; align-items:center; }
+  .muted { color:var(--muted); font-size:.85rem; } .empty { text-align:center; padding:34px 10px; color:var(--muted); }
+  .empty b { display:block; color:var(--ink); font-size:1.05rem; margin-bottom:4px; }
+  .actions { display:flex; gap:5px; flex-wrap:wrap; } .explain { margin-top:6px; font-size:.8rem; background:var(--brand-l); padding:7px 9px; border-radius:7px; white-space:pre-wrap; }
+  .diff-ok { color:var(--ok); } .diff-bad { color:var(--bad); font-weight:700; }
+  details.help { background:var(--brand-l); border-radius:10px; padding:10px 14px; margin-bottom:16px; } details.help summary { cursor:pointer; font-weight:600; color:var(--brand); }
+  details.help ol, details.help ul { margin:8px 0 2px 20px; font-size:.88rem; } details.help li { margin-bottom:4px; }
+  .link-back { color:var(--brand); text-decoration:none; font-size:.88rem; } .kv { display:grid; grid-template-columns:auto 1fr; gap:3px 14px; font-size:.84rem; margin:8px 0; } .kv dt { color:var(--muted); }
+  #toast { position:fixed; right:18px; bottom:18px; max-width:440px; padding:11px 16px; border-radius:9px; background:#222; color:#fff; font-size:.88rem; display:none; z-index:50; box-shadow:0 6px 20px rgba(0,0,0,.25); }
+  dialog { border:none; border-radius:12px; padding:22px; box-shadow:0 12px 40px rgba(20,23,43,.35); max-width:440px; width:92%; } dialog::backdrop { background:rgba(20,23,43,.45); }
+  dialog h3 { margin-bottom:8px; } dialog p { color:var(--muted); font-size:.9rem; margin-bottom:12px; } dialog input { width:100%; } dialog .row { justify-content:flex-end; margin-top:14px; }
+  .spin { display:inline-block; width:14px; height:14px; border:2px solid rgba(255,255,255,.5); border-top-color:#fff; border-radius:50%; animation:sp .7s linear infinite; vertical-align:-2px; margin-right:6px; } @keyframes sp { to { transform:rotate(360deg); } }
+  @media (max-width:820px) { .app { flex-direction:column; } .sidebar { width:100%; height:auto; position:static; flex-direction:row; align-items:center; gap:12px; padding:10px 14px; flex-wrap:wrap; }
+    .nav { flex-direction:row; } .side-foot { margin:0 0 0 auto; } main { padding:18px 14px 50px; } }
 </style>
 </head>
 <body>
-<div class="container">
-  <header>
-    <div>
-      <h1>yoraito-recon</h1>
-      <p class="subtitle">Match transactions across GL, bank, subledger and any other sources — locally.</p>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">yoraito<span>·recon</span></div>
+    <nav class="nav" id="nav">
+      <a href="#/reconcile" data-page="reconcile" id="nav-reconcile"></a>
+      <a href="#/history" data-page="history" id="nav-history"></a>
+    </nav>
+    <div class="side-foot">
+      <span id="ai-badge" class="badge">AI: …</span>
+      <span>Your files stay on this computer. Nothing is uploaded to the internet.</span>
     </div>
-    <div class="row" style="align-items:center">
-      <span id="ai-badge" class="badge" title="">AI: …</span>
-      <button class="btn danger small" id="btn-reset">Reset all data</button>
-    </div>
-  </header>
+  </aside>
 
-  <section class="card">
-    <h2>1. Add sources <span class="muted">(add 2 or more — CSV, Excel .xlsx or text-based PDF)</span></h2>
-    <form id="upload-form" class="row">
-      <label>File <input type="file" id="file" accept=".csv,.xlsx,.pdf" required></label>
-      <label>Type
-        <select id="source-type">
-          <option value="gl">General Ledger</option><option value="bank">Bank Statement</option>
-          <option value="subledger">Subledger</option><option value="processor">Payment Processor</option>
-        </select>
-      </label>
-      <label>Display name (optional) <input type="text" id="source-name" placeholder="defaults to file name"></label>
-      <button class="btn" type="submit" id="btn-upload">Upload source</button>
-    </form>
-    <div id="sources-box"></div>
-  </section>
+  <main>
+    <!-- ===================== RECONCILE PAGE ===================== -->
+    <section id="page-reconcile" hidden>
+      <h1>Reconcile</h1>
+      <p class="lead">Compare two or more lists of transactions (for example your ledger and your bank statement). We pair up the ones that agree and flag the rest for you to review.</p>
 
-  <section class="card">
-    <h2>2. Run matching</h2>
-    <div class="row">
-      <label>Amount tolerance <input type="number" id="tol-amount" value="0.01" step="0.01" min="0"></label>
-      <label>Date tolerance (days) <input type="number" id="tol-date" value="3" step="1" min="0"></label>
-      <label>Vendor similarity (0–1) <input type="number" id="tol-vendor" value="0.8" step="0.05" min="0" max="1"></label>
-      <button class="btn" id="btn-match" disabled>Run matching</button>
-    </div>
-    <p class="muted" style="margin-top:8px">Phases: exact (same reference) → fuzzy (amount + date + vendor) → partial (one item = sum of several).</p>
-  </section>
+      <details class="help" id="help">
+        <summary>How does this work? (30 seconds)</summary>
+        <ol>
+          <li><b>Add your files</b> — CSV, Excel or text-based PDF. Each file is one "source" (ledger, bank, subledger…). Two sources = a 2-way reconciliation; three or more = N-way.</li>
+          <li><b>Run matching</b> — we try, in order: <b>Exact</b> (same reference), <b>Fuzzy</b> (same amount + date, similar name), <b>Partial</b> (one item = the sum of several) and <b>Combination</b> (several = several).</li>
+          <li><b>Review</b> — anything left over is listed under <i>Needs review</i> with the reason and the closest candidate. Resolve or dismiss each one with a note.</li>
+          <li><b>Download</b> the Excel reconciliation sheet. Every run is saved automatically under <i>History</i>.</li>
+        </ol>
+      </details>
 
-  <div id="stale" class="banner" style="display:none">Sources changed since the last run — click <b>Run matching</b> to refresh the results.</div>
+      <div class="stepper" id="stepper"></div>
 
-  <section id="results" style="display:none">
-    <div class="stats" id="stats"></div>
-    <div class="tabs">
-      <button class="tab active" data-tab="matches">Matches</button>
-      <button class="tab" data-tab="unmatched">Unmatched</button>
-      <button class="tab" data-tab="exceptions">Exceptions</button>
-      <button class="tab" data-tab="anomalies">Anomalies (AI)</button>
-      <button class="tab" data-tab="export">Export</button>
-    </div>
-    <div class="card pane active" id="pane-matches"></div>
-    <div class="card pane" id="pane-unmatched"></div>
-    <div class="card pane" id="pane-exceptions"></div>
-    <div class="card pane" id="pane-anomalies">
-      <button class="btn" id="btn-anomalies">Run AI anomaly detection</button>
-      <div id="anomalies-out" style="margin-top:10px"></div>
-    </div>
-    <div class="card pane" id="pane-export">
-      <p>Download the reconciliation outputs:</p>
-      <p style="margin-top:10px" class="row">
-        <a class="btn" href="/api/report" download>Text report</a>
-        <a class="btn sec" href="/api/evidence" download>Evidence pack (ZIP: JSON + report + SHA-256)</a>
-      </p>
-    </div>
-  </section>
+      <div id="banner-stale" class="banner warn" hidden>Your files or settings changed since the last run — click <b>Run matching</b> to refresh the results.</div>
+
+      <section class="card" id="card-files">
+        <h2><span class="num-dot" id="dot-1">1</span> Add your files</h2>
+        <p class="sub">Drop two or more files below. Pick what each one is — we guess from the file name.</p>
+        <div class="drop" id="drop" tabindex="0" role="button" aria-label="Choose files to upload">
+          <b>Drop files here</b> or click to browse
+          <p>CSV, Excel (.xlsx) or text-based PDF · up to 50 MB each · needs a date and an amount column</p>
+        </div>
+        <input type="file" id="file-input" accept=".csv,.xlsx,.pdf" multiple hidden>
+        <div class="staged" id="staged"></div>
+        <div id="staged-actions" class="row" style="margin-top:10px" hidden>
+          <button class="btn" id="btn-upload">Upload files</button>
+          <button class="btn sec" id="btn-clear-staged">Clear</button>
+        </div>
+        <div class="src-list" id="sources"></div>
+        <details class="cols" style="margin-top:12px"><summary>Which type should I choose?</summary>
+          <p style="margin-top:6px"><span class="tag gl">General Ledger</span> your accounting records &nbsp; <span class="tag bank">Bank Statement</span> what the bank shows &nbsp;
+          <span class="tag subledger">Subledger</span> AR / AP detail &nbsp; <span class="tag processor">Payment Processor</span> Stripe / PayPal payout reports. The type is only a label — matching treats all sources equally.</p></details>
+      </section>
+
+      <section class="card" id="card-run">
+        <h2><span class="num-dot" id="dot-2">2</span> Set the matching rules and run</h2>
+        <p class="sub">The defaults suit most cases. Use a preset or adjust the numbers.</p>
+        <div class="presets"><span class="hint">Presets:</span>
+          <button class="chip-btn" data-preset="strict" title="Amounts must be identical, same day">Strict</button>
+          <button class="chip-btn" data-preset="normal" title="1 cent, 3 days, similar names">Normal</button>
+          <button class="chip-btn" data-preset="loose" title="Up to 1.00 off, 7 days, looser names">Loose</button>
+        </div>
+        <div class="row">
+          <label>Amount tolerance <input type="number" id="tol-amount" value="0.01" step="0.01" min="0"><span class="hint">How far two amounts may differ</span></label>
+          <label>Date tolerance (days) <input type="number" id="tol-date" value="3" step="1" min="0"><span class="hint">How far apart the dates may be</span></label>
+          <label>Name similarity (0–1) <input type="number" id="tol-vendor" value="0.8" step="0.05" min="0" max="1"><span class="hint">Used for fuzzy matching</span></label>
+          <label>Name this reconciliation <input type="text" id="run-name" placeholder="optional, e.g. October bank rec" maxlength="120"></label>
+        </div>
+        <div class="row" style="margin-top:12px;align-items:center">
+          <label class="check"><input type="checkbox" id="ignore-sign"> Ignore the +/− sign <span class="hint">(use when a ledger credit is the bank's debit)</span></label>
+          <span style="flex:1"></span>
+          <button class="btn big" id="btn-match" disabled>Run matching</button>
+        </div>
+        <p class="hint" id="run-hint" style="margin-top:8px"></p>
+      </section>
+
+      <section id="results" hidden>
+        <div class="card" id="card-results"></div>
+      </section>
+    </section>
+
+    <!-- ===================== HISTORY PAGE ===================== -->
+    <section id="page-history" hidden>
+      <div id="hist-list-view">
+        <h1>History</h1>
+        <p class="lead">Every reconciliation you run is saved here with the files used, the settings and the results. Open one to review it or download its Excel sheet again.</p>
+        <div class="card" id="hist-card"></div>
+      </div>
+      <div id="hist-detail-view" hidden></div>
+    </section>
+  </main>
 </div>
-<div id="toast"></div>
+<div id="toast" role="status"></div>
 
 <script>
-  const $ = id => document.getElementById(id);
-  let state = null, excFilter = 'open', aiConfigured = false;
+'use strict';
+const $ = id => document.getElementById(id);
 
-  // ---- helpers (all DOM text goes through textContent, never innerHTML) ----
-  function el(tag, attrs, ...kids) {
-    const n = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs || {})) {
-      if (k === 'class') n.className = v; else if (k.startsWith('on')) n.addEventListener(k.slice(2), v); else n.setAttribute(k, v);
-    }
-    for (const kid of kids.flat(Infinity)) if (kid != null) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
-    return n;
+/* ---------- tiny DOM helpers: all text goes through textContent / text nodes, never innerHTML ---------- */
+function el(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') n.className = v; else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+    else if (k === 'value') n.value = v; else if (v === true) n.setAttribute(k, ''); else n.setAttribute(k, v);
   }
-  const money = n => n == null ? '?' : Number(n).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
-  let toastTimer;
-  function toast(msg, isErr) {
-    const t = $('toast'); t.textContent = msg; t.style.background = isErr ? '#c0392b' : '#222'; t.style.display = 'block';
-    clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.display = 'none', isErr ? 7000 : 3500);
+  for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  return n;
+}
+function icon(d) {
+  const ns = 'http://www.w3.org/2000/svg', s = document.createElementNS(ns, 'svg');
+  s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('fill', 'none'); s.setAttribute('stroke', 'currentColor');
+  s.setAttribute('stroke-width', '2'); s.setAttribute('stroke-linecap', 'round'); s.setAttribute('stroke-linejoin', 'round');
+  for (const part of d) { const p = document.createElementNS(ns, 'path'); p.setAttribute('d', part); s.append(p); }
+  return s;
+}
+const money = n => n == null ? '—' : Number(n).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const fmtDate = iso => { if (!iso) return ''; const d = new Date(iso); return isNaN(d) ? iso : d.toLocaleString(undefined, {day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'}); };
+let toastTimer;
+function toast(msg, isErr) {
+  const t = $('toast'); t.textContent = msg; t.style.background = isErr ? '#c0392b' : '#222'; t.style.display = 'block';
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.display = 'none', isErr ? 8000 : 3500);
+}
+async function api(path, opts) {
+  let res;
+  try { res = await fetch(path, opts); } catch (e) { throw new Error('Cannot reach the app. Is it still running?'); }
+  let body = null; try { body = await res.json(); } catch (e) {}
+  if (!res.ok) {
+    const d = body && (body.detail || body.error);
+    throw new Error(typeof d === 'string' ? d : Array.isArray(d) ? d.map(x => x.msg).join('; ') : ('HTTP ' + res.status));
   }
-  async function api(path, opts) {
-    const res = await fetch(path, opts);
-    let body = null; try { body = await res.json(); } catch (e) {}
-    if (!res.ok) throw new Error((body && (body.detail || body.error)) || ('HTTP ' + res.status));
-    return body;
-  }
-  const form = obj => { const f = new FormData(); for (const [k, v] of Object.entries(obj)) f.append(k, v); return f; };
-  const txnLine = t => el('div', {class: 'txn'}, el('b', {}, t.source_name || '?'), ` · ${t.date || '?'} · ${money(t.amount)}`,
-      t.reference ? ` · ${t.reference}` : '', t.vendor ? ` · ${t.vendor}` : '');
+  return body;
+}
+const form = obj => { const f = new FormData(); for (const [k, v] of Object.entries(obj)) f.append(k, v); return f; };
+function busy(btn, text, fn) {
+  const old = btn.textContent; btn.disabled = true; btn.replaceChildren(el('span', {class: 'spin'}), text);
+  return Promise.resolve().then(fn).finally(() => { btn.textContent = old; btn.disabled = false; });
+}
+function dialog(title, text, {input, okLabel = 'OK', danger = false, placeholder = ''} = {}) {
+  return new Promise(resolve => {
+    const field = input ? el('input', {type: 'text', placeholder, maxlength: 300}) : null;
+    const dlg = el('dialog', {}, el('h3', {}, title), text ? el('p', {}, text) : null, field,
+      el('div', {class: 'row'},
+        el('button', {class: 'btn sec', type: 'button', onclick: () => dlg.close('cancel')}, 'Cancel'),
+        el('button', {class: 'btn' + (danger ? ' danger' : ''), type: 'button', onclick: () => dlg.close('ok')}, okLabel)));
+    dlg.addEventListener('close', () => { const ok = dlg.returnValue === 'ok'; const v = field ? field.value : ''; dlg.remove(); resolve(ok ? (input ? v : true) : null); });
+    if (field) field.addEventListener('keydown', e => { if (e.key === 'Enter') dlg.close('ok'); });
+    document.body.append(dlg); dlg.showModal(); if (field) field.focus();
+  });
+}
 
-  // ---- rendering ----
-  function renderSources(info) {
-    const box = $('sources-box'); box.replaceChildren();
-    if (!state.sources.length) { box.append(el('p', {class: 'muted'}, 'No sources yet.')); return; }
-    const rows = state.sources.map(s => {
-      const extra = info && info[s.id];
-      return el('tr', {},
-        el('td', {}, s.name, extra && extra.warnings.length ? el('div', {class: 'warnings'}, extra.warnings.map(w => el('div', {}, '⚠ ' + w))) : null),
-        el('td', {}, s.type), el('td', {class: 'num'}, s.record_count),
-        el('td', {class: 'chips'}, extra ? Object.entries(extra.columns).map(([f, h]) => el('span', {}, `${f} ← ${h}`)) : el('span', {class: 'muted'}, '—')),
-        el('td', {}, el('button', {class: 'btn danger small', onclick: () => deleteSource(s)}, 'Delete')));
-    });
-    box.append(el('table', {},
-      el('thead', {}, el('tr', {}, ...['Source', 'Type', 'Records', 'Columns detected', ''].map(h => el('th', {}, h)))),
-      el('tbody', {}, rows)));
+/* ---------- constants ---------- */
+const TYPE_INFO = {
+  exact: ['Exact', 'Same reference, amount and date (within tolerance).'],
+  fuzzy: ['Fuzzy', 'Same amount and date, similar name — no reference needed.'],
+  partial: ['Partial', 'One item equals the sum of several (e.g. one payment for 3 invoices).'],
+  combination: ['Combination', 'Several items on one side equal the sum of several on the other.'],
+};
+const EXC_LABEL = {unmatched: 'No counterpart', amount_mismatch: 'Amount differs', date_mismatch: 'Date too far apart', vendor_mismatch: 'Name differs'};
+const SRC_LABEL = {gl: 'General Ledger', bank: 'Bank Statement', subledger: 'Subledger', processor: 'Payment Processor'};
+const PRESETS = {strict: [0, 0, 0.9], normal: [0.01, 3, 0.8], loose: [1, 7, 0.7]};
+const ICONS = {
+  reconcile: ['M3 12h18', 'M8 7l-5 5 5 5', 'M16 7l5 5-5 5'],
+  history: ['M3 12a9 9 0 1 0 3-6.7', 'M3 4v5h5', 'M12 8v4l3 2'],
+};
+
+/* ---------- shared results view (used by the live page and by History) ---------- */
+const txnMeta = t => [t.date, t.reference, t.vendor].filter(Boolean).join(' · ');
+function memberLine(m) { return el('div', {class: 'm'}, el('span', {class: 's'}, m.source_name || '?'), el('span', {class: 'amt'}, money(m.amount)), el('span', {class: 'muted'}, txnMeta(m))); }
+function typeBadge(t) { const i = TYPE_INFO[t] || [t, '']; return el('span', {class: 'typebadge ' + t, title: i[1]}, i[0]); }
+function matchesText(s, q) { return !q || s.toLowerCase().includes(q.toLowerCase()); }
+const txnText = t => [t.source_name, t.date, t.reference, t.vendor, t.description, t.amount].join(' ');
+const groupDiff = (g, ignoreSign) => {
+  const sums = {};
+  for (const m of g.members) sums[m.source_id] = (sums[m.source_id] || 0) + (ignoreSign ? Math.abs(m.amount || 0) : (m.amount || 0));
+  const v = Object.values(sums); return v.length > 1 ? Math.round((Math.max(...v) - Math.min(...v)) * 100) / 100 : 0;
+};
+
+function resultsView(data, vs, opts) {
+  const s = data.summary, readonly = !!opts.readonly, params = s.params || {};
+  const root = el('div');
+  const open = s.open_exceptions, closed = s.exceptions - open;
+
+  // status banner
+  if (open === 0) root.append(el('div', {class: 'banner ok'}, el('b', {}, 'Reconciled ✓ '),
+    s.unmatched_transactions ? `${closed} unmatched item(s) were resolved or dismissed.` : 'Every transaction was matched.'));
+  else root.append(el('div', {class: 'banner warn'}, el('b', {}, `${open} item${open === 1 ? '' : 's'} need${open === 1 ? 's' : ''} your review. `),
+    'Open the “Needs review” tab to resolve or dismiss them.'));
+
+  // stats
+  const tile = (v, l, extra) => el('div', {class: 'stat'}, el('b', {}, v), el('span', {}, l), extra);
+  root.append(el('div', {class: 'stats'},
+    tile(s.total_transactions, 'Transactions'), tile(s.matched_transactions, 'Matched'), tile(s.unmatched_transactions, 'Unmatched'),
+    tile(s.match_groups, 'Match groups'), tile(open, 'Open exceptions'),
+    tile(s.match_rate + '%', 'Match rate', el('div', {class: 'bar'}, el('i', {style: `width:${Math.min(100, s.match_rate)}%`})))));
+
+  // tabs
+  const tabs = [['matches', 'Matched', null], ['review', 'Needs review', open || null], ['sources', 'By source', null]];
+  if (!readonly) tabs.push(['ai', 'AI insights', null]);
+  const tabBar = el('div', {class: 'tabs', role: 'tablist'}), body = el('div');
+  const show = key => {
+    vs.tab = key;
+    for (const b of tabBar.children) b.classList.toggle('active', b.dataset.tab === key);
+    body.replaceChildren({matches: matchesTab, review: reviewTab, sources: sourcesTab, ai: aiTab}[key](data, vs, opts));
+  };
+  for (const [key, label, pill] of tabs) tabBar.append(el('button', {class: 'tab', 'data-tab': key, role: 'tab', onclick: () => show(key)}, label, pill ? el('span', {class: 'pill'}, pill) : null));
+  root.append(tabBar, body);
+  if (!tabs.some(t => t[0] === vs.tab)) vs.tab = 'matches';
+  show(vs.tab);
+  return root;
+}
+
+function searchBox(vs, key, redraw) {   // each tab keeps its own search text
+  return el('input', {type: 'text', placeholder: 'Search…', value: vs[key] || '', 'aria-label': 'Search', style: 'min-width:200px',
+    oninput: e => { vs[key] = e.target.value; redraw(); }});
+}
+
+function matchesTab(data, vs, opts) {
+  const wrap = el('div'), list = el('div', {class: 'tablewrap'});
+  const params = data.summary.params || {};
+  const types = [...new Set(data.match_groups.map(g => g.type))];
+  const redraw = () => {
+    const rows = data.match_groups.map((g, i) => [g, i]).filter(([g]) => (vs.type || 'all') === 'all' || g.type === vs.type)
+      .filter(([g]) => matchesText(g.members.map(txnText).join(' '), vs.q_matches));
+    if (!rows.length) { list.replaceChildren(el('div', {class: 'empty'}, el('b', {}, data.match_groups.length ? 'No matches for this filter' : 'Nothing matched'),
+      data.match_groups.length ? 'Clear the search or the type filter.' : 'Try the Loose preset, or check that the files cover the same period.')); return; }
+    list.replaceChildren(el('table', {},
+      el('thead', {}, el('tr', {}, ...['Group', 'Type', 'Confidence', 'Transactions in the group', 'Difference'].map((h, i) => el('th', {class: i === 2 || i === 4 ? 'num' : ''}, h)))),
+      el('tbody', {}, rows.map(([g, i]) => { const d = groupDiff(g, params.ignore_sign), bad = Math.abs(d) > (params.amount_tolerance || 0) + 1e-6;
+        return el('tr', {class: i % 2 ? 'g-odd' : 'g-even'}, el('td', {}, 'G' + String(i + 1).padStart(3, '0')), el('td', {}, typeBadge(g.type)),
+          el('td', {class: 'num'}, Math.round(g.confidence * 100) + '%'), el('td', {}, g.members.map(memberLine)),
+          el('td', {class: 'num ' + (bad ? 'diff-bad' : 'diff-ok')}, money(d))); }))));
+  };
+  const typeSel = el('select', {'aria-label': 'Filter by type', onchange: e => { vs.type = e.target.value; redraw(); }},
+    el('option', {value: 'all'}, 'All types'), types.map(t => el('option', {value: t, selected: vs.type === t}, (TYPE_INFO[t] || [t])[0])));
+  wrap.append(el('div', {class: 'legend'}, Object.entries(TYPE_INFO).filter(([k]) => types.includes(k)).map(([k, [l, h]]) => el('div', {}, typeBadge(k), h))),
+    el('div', {class: 'toolbar'}, typeSel, searchBox(vs, 'q_matches', redraw)), list);
+  redraw(); return wrap;
+}
+
+function reviewTab(data, vs, opts) {
+  const wrap = el('div'), list = el('div', {class: 'tablewrap'});
+  const readonly = !!opts.readonly;
+  if (!vs.status) vs.status = 'open';
+  const redraw = () => {
+    const rows = data.exceptions.filter(e => vs.status === 'all' || e.status === vs.status).filter(e => matchesText(txnText(e.transaction) + e.reason, vs.q_review));
+    if (!rows.length) { list.replaceChildren(el('div', {class: 'empty'}, el('b', {}, vs.status === 'open' ? 'Nothing left to review 🎉' : 'No items in this view'),
+      vs.status === 'open' && data.exceptions.length ? 'Switch the filter to “All” to see resolved and dismissed items.' : '')); return; }
+    list.replaceChildren(el('table', {},
+      el('thead', {}, el('tr', {}, ...['Source', 'Transaction', 'Amount', 'What happened', 'Closest candidate', 'Status', readonly ? null : 'Actions'].filter(Boolean).map((h, i) => el('th', {class: i === 2 ? 'num' : ''}, h)))),
+      el('tbody', {}, rows.map(e => reviewRow(e, readonly, opts.onChange)))));
+  };
+  const statusSel = el('select', {'aria-label': 'Filter by status', onchange: e => { vs.status = e.target.value; redraw(); }},
+    ['open', 'resolved', 'dismissed', 'all'].map(v => el('option', {value: v, selected: vs.status === v}, v === 'all' ? 'All statuses' : v[0].toUpperCase() + v.slice(1))));
+  wrap.append(el('div', {class: 'toolbar'}, statusSel, searchBox(vs, 'q_review', redraw)), list);
+  redraw(); return wrap;
+}
+
+function reviewRow(e, readonly, onChange) {
+  const t = e.transaction;
+  const explainBox = el('div', {class: 'explain', hidden: !e.ai_explanation}, e.ai_explanation || '');
+  const act = (label, cls, fn) => el('button', {class: 'btn small ' + cls, onclick: fn}, label);
+  const buttons = [];
+  if (!readonly) {
+    buttons.push(act('Explain', 'sec', async ev => { ev.target.disabled = true;
+      try { const r = await api(`/api/exceptions/${encodeURIComponent(e.id)}/explain`, {method: 'POST'});
+        explainBox.textContent = r.explanation + (r.ai_used ? '' : '\n(AI is off — this is a basic note. Set YORAITO_AI_PROVIDER to enable AI explanations.)'); explainBox.hidden = false; }
+      catch (err) { toast(err.message, true); } ev.target.disabled = false; }));
+    if (e.status === 'open') buttons.push(act('Resolve', '', () => setStatus(e, 'resolved', onChange)), act('Dismiss', 'sec', () => setStatus(e, 'dismissed', onChange)));
+    else buttons.push(act('Reopen', 'sec', () => setStatus(e, 'open', onChange)));
   }
+  return el('tr', {class: e.status === 'open' ? 'open' : 'closed'},
+    el('td', {}, t.source_name), el('td', {}, el('div', {}, t.date), el('div', {class: 'muted'}, [t.reference, t.vendor].filter(Boolean).join(' · '))),
+    el('td', {class: 'num'}, money(t.amount)),
+    el('td', {}, el('b', {}, EXC_LABEL[e.type] || e.type), el('div', {class: 'muted'}, e.reason),
+      e.resolution ? el('div', {class: 'muted'}, `Note (${e.resolved_by || 'user'}): ${e.resolution}`) : null, explainBox),
+    el('td', {}, e.suggested.length ? [e.suggested.map(memberLine), el('div', {class: 'muted'}, 'confidence ' + Math.round((e.confidence || 0) * 100) + '%')] : '—'),
+    el('td', {}, e.status[0].toUpperCase() + e.status.slice(1)),
+    readonly ? null : el('td', {}, el('div', {class: 'actions'}, buttons)));
+}
 
-  function renderStats() {
-    const s = state.summary; const st = $('stats'); st.replaceChildren();
-    for (const [v, l] of [[s.sources, 'Sources'], [s.total_transactions, 'Transactions'], [s.match_groups, 'Match groups'],
-        [s.matched_transactions, 'Matched txns'], [s.unmatched_transactions, 'Unmatched'], [s.open_exceptions, 'Open exceptions'],
-        [s.match_rate + '%', 'Match rate']])
-      st.append(el('div', {class: 'stat'}, el('b', {}, v), el('span', {}, l)));
+function sourcesTab(data) {
+  const matched = {}, unmatched = {};
+  for (const g of data.match_groups) for (const m of g.members) (matched[m.source_id] = matched[m.source_id] || []).push(m);
+  for (const [sid, list] of Object.entries(data.unmatched)) unmatched[sid] = list;
+  const sum = l => (l || []).reduce((a, t) => a + (t.amount || 0), 0);
+  return el('div', {class: 'tablewrap'}, el('table', {},
+    el('thead', {}, el('tr', {}, ...['Source', 'Type', 'Records', 'Total amount', 'Matched', 'Matched amount', 'Unmatched', 'Unmatched amount'].map((h, i) => el('th', {class: i > 1 ? 'num' : ''}, h)))),
+    el('tbody', {}, data.sources.map(s => el('tr', {}, el('td', {}, el('b', {}, s.name)), el('td', {}, el('span', {class: 'tag ' + s.type}, SRC_LABEL[s.type] || s.type)),
+      el('td', {class: 'num'}, s.record_count), el('td', {class: 'num'}, money(sum(matched[s.id]) + sum(unmatched[s.id]))),
+      el('td', {class: 'num'}, (matched[s.id] || []).length), el('td', {class: 'num'}, money(sum(matched[s.id]))),
+      el('td', {class: 'num'}, (unmatched[s.id] || []).length), el('td', {class: 'num'}, money(sum(unmatched[s.id]))))))));
+}
+
+function aiTab() {
+  const out = el('div', {style: 'margin-top:10px'});
+  return el('div', {}, el('p', {class: 'muted'}, 'Looks for duplicates, outliers and round-number transactions. Needs an AI provider (see the “AI” badge in the sidebar); otherwise nothing is analysed.'),
+    el('button', {class: 'btn', style: 'margin-top:8px', onclick: async ev => { ev.target.disabled = true; out.textContent = 'Analysing…';
+      try { const r = await api('/api/anomalies'); out.replaceChildren(r.anomalies.length ? el('ul', {style: 'margin-left:18px'}, r.anomalies.map(a => el('li', {}, a)))
+        : el('p', {class: 'muted'}, aiConfigured ? 'No anomalies reported.' : 'AI is not configured, so no analysis was run.')); }
+      catch (err) { out.textContent = ''; toast(err.message, true); } ev.target.disabled = false; }}, 'Run AI anomaly detection'), out);
+}
+
+async function setStatus(e, status, onChange) {
+  let note = '';
+  if (status !== 'open') {
+    note = await dialog(status === 'resolved' ? 'Resolve this item' : 'Dismiss this item',
+      status === 'resolved' ? 'Add a note about how it was resolved (optional).' : 'Add a note about why it can be ignored (optional).',
+      {input: true, okLabel: status === 'resolved' ? 'Resolve' : 'Dismiss', placeholder: 'e.g. timing difference, paid by cheque'});
+    if (note === null) return;
   }
+  try { await api(`/api/exceptions/${encodeURIComponent(e.id)}/resolve`, {method: 'POST', body: form({status, resolution: note})}); await onChange(); }
+  catch (err) { toast(err.message, true); }
+}
 
-  function renderMatches() {
-    const p = $('pane-matches'); p.replaceChildren(el('h2', {}, 'Matched groups'));
-    if (!state.match_groups.length) { p.append(el('p', {class: 'muted'}, 'Nothing matched.')); return; }
-    p.append(el('table', {},
-      el('thead', {}, el('tr', {}, ...['Type', 'Confidence', 'Transactions in group', 'Criteria'].map(h => el('th', {}, h)))),
-      el('tbody', {}, state.match_groups.map(g => el('tr', {class: 'matched'},
-        el('td', {}, g.type), el('td', {class: 'num'}, Math.round(g.confidence * 100) + '%'),
-        el('td', {}, g.members.map(txnLine)), el('td', {}, Object.keys(g.criteria).filter(k => g.criteria[k]).join(', ')))))));
+/* ---------- RECONCILE PAGE ---------- */
+let state = null, aiConfigured = false, lastIngest = {}, staged = [];
+const liveVS = {tab: 'matches', status: 'open', type: 'all', q_matches: '', q_review: ''};
+const usedTypes = () => new Set([...state.sources.map(s => s.type), ...staged.map(f => f.type)]);
+
+function guessType(name) {
+  const n = name.toLowerCase();
+  const by = /bank|statement|stmt/.test(n) ? 'bank' : /sub[-_ ]?ledger|aging|ageing/.test(n) ? 'subledger'
+    : /stripe|paypal|razorpay|processor|payout|settlement|square/.test(n) ? 'processor'
+    : /(^|[^a-z])gl([^a-z]|$)|ledger|books|journal/.test(n) ? 'gl' : null;
+  const used = usedTypes();
+  if (by && !used.has(by)) return by;
+  return ['gl', 'bank', 'subledger', 'processor'].find(t => !used.has(t)) || by || 'gl';
+}
+
+function addStaged(files) {
+  const ok = /\.(csv|xlsx|pdf)$/i;
+  for (const f of files) {
+    if (!ok.test(f.name)) { toast(`“${f.name}” is not a CSV, Excel (.xlsx) or PDF file.`, true); continue; }
+    if (f.size > 50 * 1024 * 1024) { toast(`“${f.name}” is larger than 50 MB.`, true); continue; }
+    staged.push({file: f, type: guessType(f.name), name: f.name.replace(/\.[^.]+$/, ''), error: ''});
   }
+  renderStaged();
+}
 
-  function renderUnmatched() {
-    const p = $('pane-unmatched'); p.replaceChildren(el('h2', {}, 'Unmatched transactions by source'));
-    let any = false;
-    for (const s of state.sources) {
-      const list = state.unmatched[s.id] || []; if (!list.length) continue; any = true;
-      p.append(el('h3', {style: 'margin-top:12px;font-size:.95rem'}, `${s.name} (${list.length})`),
-        el('table', {}, el('thead', {}, el('tr', {}, ...['Date', 'Amount', 'Reference', 'Vendor / description'].map(h => el('th', {}, h)))),
-          el('tbody', {}, list.map(t => el('tr', {class: 'unmatched'}, el('td', {}, t.date), el('td', {class: 'num'}, money(t.amount)),
-            el('td', {}, t.reference), el('td', {}, t.vendor))))));
-    }
-    if (!any) p.append(el('p', {class: 'muted'}, 'Every transaction is matched.'));
-  }
+function renderStaged() {
+  const box = $('staged'); box.replaceChildren();
+  staged.forEach((s, i) => box.append(el('div', {class: 'staged-row'},
+    el('div', {class: 'fname'}, s.file.name, el('div', {class: 'hint'}, (s.file.size / 1024).toFixed(0) + ' KB')),
+    el('label', {}, 'This file is a', el('select', {onchange: e => s.type = e.target.value},
+      Object.entries(SRC_LABEL).map(([v, l]) => el('option', {value: v, selected: s.type === v}, l)))),
+    el('label', {}, 'Display name', el('input', {type: 'text', value: s.name, maxlength: 80, oninput: e => s.name = e.target.value})),
+    el('button', {class: 'btn sec small', onclick: () => { staged.splice(i, 1); renderStaged(); }}, 'Remove'),
+    s.error ? el('div', {class: 'err'}, '⚠ ' + s.error) : null)));
+  $('staged-actions').hidden = staged.length === 0;
+}
 
-  function renderExceptions() {
-    const p = $('pane-exceptions'); p.replaceChildren(el('h2', {}, 'Exceptions'));
-    const sel = el('select', {onchange: e => { excFilter = e.target.value; renderExceptions(); }},
-      ...['open', 'resolved', 'dismissed', 'all'].map(v => { const o = el('option', {value: v}, v); if (v === excFilter) o.selected = true; return o; }));
-    p.append(el('label', {style: 'max-width:160px'}, 'Show', sel));
-    const list = state.exceptions.filter(e => excFilter === 'all' || e.status === excFilter);
-    if (!list.length) { p.append(el('p', {class: 'muted', style: 'margin-top:8px'}, 'No exceptions in this view.')); return; }
-    p.append(el('table', {},
-      el('thead', {}, el('tr', {}, ...['Type', 'Transaction', 'Why', 'Best near-miss', 'Status', 'Actions'].map(h => el('th', {}, h)))),
-      el('tbody', {}, list.map(exceptionRow))));
-  }
-
-  function exceptionRow(e) {
-    const explainBox = el('div', {class: 'explain', style: e.ai_explanation ? '' : 'display:none'}, e.ai_explanation || '');
-    const act = (label, cls, fn) => el('button', {class: 'btn small ' + cls, onclick: fn}, label);
-    const buttons = [act('Explain', 'sec', async ev => {
-        ev.target.disabled = true;
-        try { const r = await api(`/api/exceptions/${encodeURIComponent(e.id)}/explain`, {method: 'POST'});
-              explainBox.textContent = r.explanation + (r.ai_used ? '' : '\n(AI is not configured — showing a basic note.)'); explainBox.style.display = 'block'; }
-        catch (err) { toast(err.message, true); } ev.target.disabled = false; })];
-    if (e.status === 'open') {
-      buttons.push(act('Resolve', '', () => setStatus(e, 'resolved')), act('Dismiss', 'sec', () => setStatus(e, 'dismissed')));
-    } else buttons.push(act('Reopen', 'sec', () => setStatus(e, 'open')));
-    return el('tr', {class: 'exc-' + e.status},
-      el('td', {}, e.type.replace('_', ' ')), el('td', {}, txnLine(e.transaction)),
-      el('td', {}, e.reason, e.resolution ? el('div', {class: 'muted'}, `Note (${e.resolved_by}): ${e.resolution}`) : null, explainBox),
-      el('td', {}, e.suggested.length ? [e.suggested.map(txnLine), el('div', {class: 'muted'}, 'confidence ' + Math.round((e.confidence || 0) * 100) + '%')] : '—'),
-      el('td', {}, e.status), el('td', {}, el('div', {class: 'actions'}, buttons)));
-  }
-
-  function renderAll(info) {
-    renderSources(info);
-    const s = state.summary;
-    $('btn-match').disabled = state.sources.length < 2;
-    $('stale').style.display = s.stale ? 'block' : 'none';
-    $('results').style.display = s.has_run ? 'block' : 'none';
-    if (s.has_run) { renderStats(); renderMatches(); renderUnmatched(); renderExceptions(); }
-  }
-
-  // ---- actions ----
-  let lastIngest = {};
-  async function refresh() { state = await api('/api/results'); renderAll(lastIngest); }
-
-  $('upload-form').addEventListener('submit', async ev => {
-    ev.preventDefault();
-    const f = $('file').files[0]; if (!f) return;
-    $('btn-upload').disabled = true;
+async function uploadStaged() {
+  const remaining = [];
+  for (const s of staged) {
     try {
-      const r = await api('/api/ingest', {method: 'POST', body: form({file: f, source_type: $('source-type').value, source_name: $('source-name').value})});
+      const r = await api('/api/ingest', {method: 'POST', body: form({file: s.file, source_type: s.type, source_name: s.name})});
       lastIngest[r.source_id] = r;
-      toast(`Ingested ${r.record_count} records from ${r.source_name}` + (r.already_imported ? ' (already imported — unchanged)' : ''));
-      $('upload-form').reset(); await refresh();
-    } catch (err) { toast(err.message, true); }
-    $('btn-upload').disabled = false;
-  });
-
-  async function deleteSource(s) {
-    if (!confirm(`Delete source "${s.name}" and its transactions? Match results will be cleared.`)) return;
-    try { await api('/api/sources/' + encodeURIComponent(s.id), {method: 'DELETE'}); await refresh(); toast('Source deleted'); }
-    catch (err) { toast(err.message, true); }
+      toast(`Added ${r.source_name}: ${r.record_count} rows` + (r.already_imported ? ' (this exact file was already added)' : ''));
+    } catch (err) { s.error = err.message; remaining.push(s); }
   }
+  staged = remaining; renderStaged(); await refresh();
+}
 
-  $('btn-match').addEventListener('click', async () => {
-    $('btn-match').disabled = true; $('btn-match').textContent = 'Matching…';
-    try {
-      state = await api('/api/match', {method: 'POST', body: form({amount_tolerance: $('tol-amount').value,
-        date_tolerance: $('tol-date').value, vendor_threshold: $('tol-vendor').value})});
-      renderAll(lastIngest); toast(`Match rate ${state.summary.match_rate}% — ${state.summary.open_exceptions} open exception(s)`);
-    } catch (err) { toast(err.message, true); }
-    $('btn-match').textContent = 'Run matching'; $('btn-match').disabled = state.sources.length < 2;
-  });
-
-  async function setStatus(e, status) {
-    let note = '';
-    if (status !== 'open') { note = prompt(`Note for this ${status === 'resolved' ? 'resolution' : 'dismissal'} (optional):`, ''); if (note === null) return; }
-    try { await api(`/api/exceptions/${encodeURIComponent(e.id)}/resolve`, {method: 'POST', body: form({status, resolution: note})}); await refresh(); }
-    catch (err) { toast(err.message, true); }
+function renderSources() {
+  const box = $('sources'); box.replaceChildren();
+  for (const s of state.sources) {
+    const info = lastIngest[s.id];
+    box.append(el('div', {class: 'src'},
+      el('h4', {}, s.name, el('button', {class: 'btn link small', title: 'Remove this file', onclick: () => deleteSource(s)}, 'Remove')),
+      el('div', {class: 'meta'}, el('span', {class: 'tag ' + s.type}, SRC_LABEL[s.type] || s.type), `${s.record_count} rows`),
+      info && info.warnings.length ? el('div', {class: 'warnings'}, info.warnings.map(w => el('div', {}, '⚠ ' + w))) : null,
+      info ? el('details', {class: 'cols'}, el('summary', {}, 'How we read this file'), Object.entries(info.columns).map(([f, h]) => el('div', {}, `${f} ← “${h}”`))) : null));
   }
+}
 
-  $('btn-anomalies').addEventListener('click', async () => {
-    const out = $('anomalies-out'); out.textContent = 'Analysing…';
+function renderStepper() {
+  const s = state.summary, n = state.sources.length;
+  const steps = [['Add files', n >= 2 ? `${n} added` : 'Need at least 2', n >= 2], ['Run matching', s.has_run && !s.stale ? 'Done' : 'Ready when you are', s.has_run && !s.stale],
+    ['Review', s.has_run ? (s.open_exceptions ? `${s.open_exceptions} open` : 'All clear') : '—', s.has_run && s.open_exceptions === 0], ['Download', s.has_run ? 'Excel sheet ready' : '—', false]];
+  const active = n < 2 ? 0 : !s.has_run || s.stale ? 1 : s.open_exceptions ? 2 : 3;
+  $('stepper').replaceChildren(...steps.map(([t, sub, done], i) => el('div', {class: 'step' + (i === active ? ' active' : '') + (done ? ' done' : '')}, el('b', {}, `${i + 1}. ${t}`), el('span', {}, sub))));
+  $('dot-1').classList.toggle('done', n >= 2); $('dot-2').classList.toggle('done', s.has_run && !s.stale);
+}
+
+function renderResults() {
+  const s = state.summary;
+  $('results').hidden = !s.has_run;
+  if (!s.has_run) return;
+  const card = $('card-results');
+  card.replaceChildren(
+    el('div', {class: 'toolbar'}, el('h2', {class: 'grow', style: 'margin:0;display:flex;align-items:center;gap:10px;font-size:1.05rem'}, el('span', {class: 'num-dot'}, '3'), 'Review the results'),
+      el('a', {class: 'btn', href: '/api/export/excel', download: ''}, '⬇ Download reconciliation sheet (.xlsx)'),
+      el('details', {class: 'menu'}, el('summary', {class: 'btn sec'}, 'More exports ▾'),
+        el('div', {class: 'pop'}, el('a', {href: '/api/report', download: ''}, 'Plain-text report (.txt)'), el('a', {href: '/api/evidence', download: ''}, 'Audit evidence pack (.zip)')))),
+    el('p', {class: 'hint', style: 'margin-bottom:12px'}, `Run on ${fmtDate(s.ran_at)} · saved automatically to History.`),
+    resultsView(state, liveVS, {readonly: false, onChange: refresh}));
+}
+
+function renderReconcile() {
+  const s = state.summary, n = state.sources.length;
+  renderStepper(); renderSources();
+  $('btn-match').disabled = n < 2;
+  $('run-hint').textContent = n < 2 ? 'Add at least two files in step 1 to enable matching.' : '';
+  $('banner-stale').hidden = !s.stale;
+  renderResults();
+}
+
+async function refresh() { state = await api('/api/results'); renderReconcile(); }
+
+async function deleteSource(s) {
+  if (!await dialog('Remove this file?', `“${s.name}” and its rows will be removed from the current reconciliation. Previous results in History are kept.`, {okLabel: 'Remove', danger: true})) return;
+  try { await api('/api/sources/' + encodeURIComponent(s.id), {method: 'DELETE'}); delete lastIngest[s.id]; await refresh(); toast('File removed'); }
+  catch (err) { toast(err.message, true); }
+}
+
+function setupReconcile() {
+  const drop = $('drop'), input = $('file-input');
+  drop.addEventListener('click', () => input.click());
+  drop.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } });
+  input.addEventListener('change', () => { addStaged([...input.files]); input.value = ''; });
+  for (const ev of ['dragenter', 'dragover']) drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); });
+  for (const ev of ['dragleave', 'drop']) drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); });
+  drop.addEventListener('drop', e => addStaged([...e.dataTransfer.files]));
+  $('btn-upload').addEventListener('click', ev => busy(ev.currentTarget, 'Uploading…', uploadStaged));
+  $('btn-clear-staged').addEventListener('click', () => { staged = []; renderStaged(); });
+  document.querySelectorAll('[data-preset]').forEach(b => b.addEventListener('click', () => {
+    const [a, d, v] = PRESETS[b.dataset.preset]; $('tol-amount').value = a; $('tol-date').value = d; $('tol-vendor').value = v; }));
+  $('btn-match').addEventListener('click', ev => busy(ev.currentTarget, 'Matching…', async () => {
     try {
-      const r = await api('/api/anomalies'); out.replaceChildren();
-      if (r.anomalies.length) out.append(el('ul', {style: 'margin-left:18px'}, r.anomalies.map(a => el('li', {}, a))));
-      else out.append(el('p', {class: 'muted'}, aiConfigured ? 'No anomalies reported.' : 'AI is not configured, so no analysis was run.'));
-    } catch (err) { out.textContent = ''; toast(err.message, true); }
-  });
-
-  $('btn-reset').addEventListener('click', async () => {
-    if (!confirm('Delete ALL sources, transactions and results from the local database?')) return;
-    try { await api('/api/reset', {method: 'POST', body: form({confirm: 'yes'})}); lastIngest = {}; await refresh(); toast('All data deleted'); }
-    catch (err) { toast(err.message, true); }
-  });
-
-  document.querySelectorAll('.tab').forEach(tab => tab.addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
-    document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
-    tab.classList.add('active'); $('pane-' + tab.dataset.tab).classList.add('active');
+      state = await api('/api/match', {method: 'POST', body: form({amount_tolerance: $('tol-amount').value || 0, date_tolerance: $('tol-date').value || 0,
+        vendor_threshold: $('tol-vendor').value || 0, ignore_sign: $('ignore-sign').checked, name: $('run-name').value})});
+      renderReconcile(); updateHistoryCount();
+      toast(`Match rate ${state.summary.match_rate}% — ${state.summary.open_exceptions} open exception(s). Saved to History.`);
+      $('results').scrollIntoView({behavior: 'smooth', block: 'start'});
+    } catch (err) { toast(err.message, true); }
   }));
+}
 
-  (async function init() {
-    try {
-      const ai = await api('/api/ai/status'); aiConfigured = ai.configured;
-      const b = $('ai-badge'); b.textContent = ai.configured ? `AI: on (${ai.provider || 'configured'})` : 'AI: off';
-      b.className = 'badge ' + (ai.configured ? 'on' : 'off'); b.title = ai.hint || '';
-    } catch (e) { $('ai-badge').textContent = 'AI: unknown'; }
-    try { await refresh(); } catch (err) { toast('Could not load data: ' + err.message, true); }
-  })();
+/* ---------- HISTORY PAGE ---------- */
+let historyList = [];
+const histVS = {tab: 'matches', status: 'all', type: 'all', q_matches: '', q_review: ''};
+async function updateHistoryCount() {
+  try { historyList = (await api('/api/history')).history; } catch (e) { historyList = []; }
+  const c = $('nav-history').querySelector('.count'); if (c) c.textContent = historyList.length || '';
+  const hc = $('nav-history').querySelector('.count'); if (hc) hc.hidden = !historyList.length;
+}
+
+async function renderHistoryList() {
+  await updateHistoryCount();
+  const card = $('hist-card'); card.replaceChildren();
+  if (!historyList.length) {
+    card.append(el('div', {class: 'empty'}, el('b', {}, 'No reconciliations yet'), 'Run your first reconciliation and it will appear here automatically.',
+      el('div', {style: 'margin-top:14px'}, el('a', {class: 'btn', href: '#/reconcile'}, 'Start a reconciliation')))); return;
+  }
+  card.append(el('div', {class: 'toolbar'}, el('span', {class: 'muted grow'}, `${historyList.length} saved reconciliation${historyList.length === 1 ? '' : 's'}`),
+    el('button', {class: 'btn danger small', onclick: deleteAllHistory}, 'Delete all history')),
+    el('div', {class: 'tablewrap'}, el('table', {},
+      el('thead', {}, el('tr', {}, ...['Reconciliation', 'Files used', 'Result', 'Open items', ''].map(h => el('th', {}, h)))),
+      el('tbody', {}, historyList.map(h => el('tr', {},
+        el('td', {}, el('a', {href: '#/history/' + encodeURIComponent(h.id), style: 'font-weight:700;color:var(--brand);text-decoration:none'}, h.name), el('div', {class: 'muted'}, fmtDate(h.updated_at || h.created_at))),
+        el('td', {}, h.sources.map(s => el('div', {}, el('span', {class: 'tag ' + s.type}, SRC_LABEL[s.type] || s.type), s.file_name, el('span', {class: 'muted'}, ` · ${s.record_count} rows`)))),
+        el('td', {}, el('b', {}, h.match_rate + '%'), el('div', {class: 'muted'}, `${h.matched_transactions} of ${h.total_transactions} matched`), el('div', {class: 'bar', style: 'width:110px'}, el('i', {style: `width:${Math.min(100, h.match_rate)}%`}))),
+        el('td', {}, h.open_exceptions ? el('span', {class: 'typebadge fuzzy'}, h.open_exceptions + ' open') : el('span', {class: 'typebadge exact'}, 'Reconciled')),
+        el('td', {}, el('div', {class: 'actions'}, el('a', {class: 'btn small', href: '#/history/' + encodeURIComponent(h.id)}, 'Open'),
+          el('a', {class: 'btn small sec', href: `/api/history/${encodeURIComponent(h.id)}/excel`, download: ''}, 'Excel'),
+          el('button', {class: 'btn small danger', onclick: () => deleteHistory(h)}, 'Delete')))))))));
+}
+
+async function deleteHistory(h) {
+  if (!await dialog('Delete this saved reconciliation?', `“${h.name}” will be removed from History. This cannot be undone.`, {okLabel: 'Delete', danger: true})) return;
+  try { await api('/api/history/' + encodeURIComponent(h.id), {method: 'DELETE'}); toast('Deleted'); route(); } catch (err) { toast(err.message, true); }
+}
+async function deleteAllHistory() {
+  if (!await dialog('Delete ALL history?', 'Every saved reconciliation will be removed. Your current files and results are not affected.', {okLabel: 'Delete all', danger: true})) return;
+  try { await api('/api/history', {method: 'DELETE'}); toast('History cleared'); route(); } catch (err) { toast(err.message, true); }
+}
+
+async function renderHistoryDetail(id) {
+  const view = $('hist-detail-view'); view.replaceChildren(el('p', {class: 'muted'}, 'Loading…'));
+  let h;
+  try { h = await api('/api/history/' + encodeURIComponent(id)); }
+  catch (err) { view.replaceChildren(el('a', {class: 'link-back', href: '#/history'}, '← Back to History'), el('div', {class: 'banner err', style: 'margin-top:12px'}, err.message)); return; }
+  const p = h.params || {};
+  const reload = () => renderHistoryDetail(id);
+  view.replaceChildren(
+    el('a', {class: 'link-back', href: '#/history'}, '← Back to History'),
+    el('div', {class: 'toolbar', style: 'margin-top:8px'}, el('h1', {class: 'grow'}, h.name),
+      el('button', {class: 'btn sec', onclick: async () => { const n = await dialog('Rename', '', {input: true, okLabel: 'Save', placeholder: h.name}); if (n) { try { await api(`/api/history/${encodeURIComponent(id)}/rename`, {method: 'POST', body: form({name: n})}); reload(); } catch (e) { toast(e.message, true); } } }}, 'Rename'),
+      el('a', {class: 'btn', href: `/api/history/${encodeURIComponent(id)}/excel`, download: ''}, '⬇ Download Excel')),
+    el('div', {class: 'card'}, el('p', {class: 'muted'}, `Run on ${fmtDate(h.updated_at || h.created_at)}. This is a read-only record of how the reconciliation looked when it was run.`),
+      el('dl', {class: 'kv'}, el('dt', {}, 'Files'), el('dd', {}, h.sources.map(s => el('div', {}, el('span', {class: 'tag ' + s.type}, SRC_LABEL[s.type] || s.type), `${s.file_name} · ${s.record_count} rows`))),
+        el('dt', {}, 'Settings'), el('dd', {}, `Amount ±${p.amount_tolerance} · Date ±${p.date_tolerance_days} day(s) · Name similarity ${p.vendor_threshold}` + (p.ignore_sign ? ' · ignoring +/− sign' : ''))),
+      resultsView(h.results, histVS, {readonly: true, onChange: reload})));
+}
+
+/* ---------- router ---------- */
+function route() {
+  const [path, query] = (location.hash || '#/reconcile').replace(/^#\//, '').split('?');
+  const parts = path.split('/');
+  const tab = new URLSearchParams(query || '').get('tab');      // deep link, e.g. #/history/<id>?tab=review
+  const page = parts[0] === 'history' ? 'history' : 'reconcile';
+  $('page-reconcile').hidden = page !== 'reconcile'; $('page-history').hidden = page !== 'history';
+  document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('active', a.dataset.page === page));
+  if (page === 'history') {
+    const id = parts[1] ? decodeURIComponent(parts[1]) : null;
+    $('hist-list-view').hidden = !!id; $('hist-detail-view').hidden = !id;
+    if (tab) histVS.tab = tab;
+    if (id) renderHistoryDetail(id); else renderHistoryList();
+  } else {
+    if (tab) liveVS.tab = tab;
+    if (state) renderReconcile();
+  }
+}
+window.addEventListener('hashchange', route);
+
+(async function init() {
+  $('nav-reconcile').append(icon(ICONS.reconcile), 'Reconcile');
+  $('nav-history').append(icon(ICONS.history), 'History', el('span', {class: 'count', hidden: true}));
+  setupReconcile();
+  api('/api/ai/status').then(ai => {
+    aiConfigured = ai.configured;
+    const b = $('ai-badge'); b.textContent = ai.configured ? `AI: on (${ai.provider || 'configured'})` : 'AI: off';
+    b.className = 'badge ' + (ai.configured ? 'on' : 'off'); b.title = ai.hint || '';
+  }).catch(() => { $('ai-badge').textContent = 'AI: unknown'; });
+  try { state = await api('/api/results'); } catch (err) { toast('Could not load data: ' + err.message, true); state = {sources: [], summary: {has_run: false, stale: false, open_exceptions: 0}, match_groups: [], unmatched: {}, exceptions: []}; }
+  updateHistoryCount(); route();
+})();
 </script>
 </body>
 </html>
