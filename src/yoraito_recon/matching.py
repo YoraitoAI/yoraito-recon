@@ -12,6 +12,10 @@ Phases (each runs only on what earlier phases left unmatched):
 4. Combination - several transactions in one source equal the sum of several in another
                  (many-to-many). Only attempted between items with a similar vendor and close dates.
 
+Optionally (``engine="probabilistic"``) a Splink pass runs LAST, only on what every pass above left unmatched: it
+learns from the data how much each kind of evidence is worth and links likely pairs the rules rejected, but only
+with corroborating evidence beyond amount and date. See ``probabilistic.py``.
+
 Amounts are compared with a small epsilon so that ``100.10`` vs ``100.11`` is within a ``0.01`` tolerance
 despite floating-point representation. By default signs must agree; ``ignore_sign=True`` compares absolute
 values (useful when a GL credit is the bank's debit). ``MatchType.RULE`` is not produced.
@@ -42,6 +46,7 @@ MAX_PARTIAL_CANDIDATES = 25
 MAX_PARTIAL_SIZE = 6
 MAX_COMBO_POOL = 20      # candidates considered per side for many-to-many
 MAX_COMBO_SIDE = 3       # max transactions per side for many-to-many
+MAX_COMBO_WINDOW = 250   # skip many-to-many when a seed has more candidates than this nearby (dense = coincidences)
 
 _EPS = 1e-9
 
@@ -63,6 +68,7 @@ def _normalize_vendor(vendor: str) -> str:
     return vendor.strip().lower()
 
 
+@lru_cache(maxsize=500_000)
 def _canonical_vendor(vendor: str) -> str:
     """Lower-case, drop punctuation and legal suffixes ('Acme Corp.' and 'ACME Corporation' -> 'acme')."""
     words = re.sub(r"[^a-z0-9 ]+", " ", (vendor or "").lower()).split()
@@ -87,6 +93,12 @@ def _date_diff_days(date_a: str, date_b: str) -> int:
 
 def _vendor_similarity(vendor_a: str, vendor_b: str) -> float:
     """0..1 similarity of two vendor names (1.0 = same name once punctuation/legal suffixes are ignored)."""
+    return _vendor_similarity_cached(*((vendor_a, vendor_b) if vendor_a <= vendor_b else (vendor_b, vendor_a)))
+
+
+@lru_cache(maxsize=1_000_000)
+def _vendor_similarity_cached(vendor_a: str, vendor_b: str) -> float:
+    """0..1 similarity of two vendor names (1.0 = same name once punctuation/legal suffixes are ignored)."""
     a = _canonical_vendor(vendor_a)
     b = _canonical_vendor(vendor_b)
     if not a or not b:
@@ -101,7 +113,12 @@ def _vendor_similarity(vendor_a: str, vendor_b: str) -> float:
     union = words_a | words_b
     if union:
         score = max(score, len(words_a & words_b) / len(union))
-    return round(max(score, SequenceMatcher(None, a, b).ratio()), 4)
+    if max(len(a), len(b)) > 32:
+        return round(score, 4)              # long narratives: containment / shared words only (ratio is slow and noisy)
+    matcher = SequenceMatcher(None, a, b)
+    if matcher.real_quick_ratio() < 0.5 or matcher.quick_ratio() < 0.5:
+        return round(score, 4)              # cannot reach a useful ratio: skip the expensive computation
+    return round(max(score, matcher.ratio()), 4)
 
 
 def _amt_diff(a: float, b: float, ignore_sign: bool) -> float:
@@ -223,6 +240,38 @@ def exact_match_nway(
 # Phase 2: fuzzy
 # --------------------------------------------------------------------------
 
+def _assign_best_first(pairs: list[tuple], pair_score: dict[tuple[str, str], float]) -> list[dict]:
+    """Link scored pairs best-first into groups with at most one transaction per source.
+
+    ``pairs`` are ``(score, i, txn_i, j, txn_j, extra)``. A transaction joins an existing group only if it
+    scored against every current member. Returns dicts with ``members`` {source index: txn}, ``scores``, ``extra``.
+    """
+    group_of: dict[str, dict] = {}
+    groups_data: list[dict] = []
+    for s, i, a, j, b, extra in sorted(pairs, key=lambda p: (-p[0], p[2].id, p[4].id)):
+        ga, gb = group_of.get(a.id), group_of.get(b.id)
+        if ga is None and gb is None:
+            g = {"members": {i: a, j: b}, "scores": [s], "extra": [extra]}
+            groups_data.append(g)
+            group_of[a.id] = group_of[b.id] = g
+        elif (ga is None) != (gb is None):
+            g, new, new_idx = (gb, a, i) if ga is None else (ga, b, j)
+            if new_idx in g["members"]:
+                continue
+            scores = []
+            for m in g["members"].values():
+                sc = pair_score.get((m.id, new.id))
+                if sc is None:
+                    break
+                scores.append(sc)
+            else:
+                g["members"][new_idx] = new
+                g["scores"].extend(scores)
+                g["extra"].append(extra)
+                group_of[new.id] = g
+    return groups_data
+
+
 def _fuzzy_score(a: Transaction, b: Transaction, amount_tolerance: float, date_tolerance_days: int,
                  vendor_threshold: float, ignore_sign: bool) -> float | None:
     """Score a candidate pair, or None if it fails amount/date/vendor requirements."""
@@ -259,7 +308,7 @@ def fuzzy_match_nway(
 
     pool = [[t for t in src if t.id not in used_ids[i]] for i, src in enumerate(sources)]
     pair_score: dict[tuple[str, str], float] = {}
-    pairs: list[tuple[float, int, Transaction, int, Transaction]] = []
+    pairs: list[tuple] = []
 
     for i in range(num_sources):
         for j in range(i + 1, num_sources):
@@ -275,35 +324,10 @@ def fuzzy_match_nway(
                     if s is None:
                         continue
                     pair_score[(a.id, b.id)] = pair_score[(b.id, a.id)] = s
-                    pairs.append((s, i, a, j, b))
-
-    pairs.sort(key=lambda p: (-p[0], p[2].id, p[4].id))
-
-    group_of: dict[str, dict] = {}
-    groups_data: list[dict] = []
-    for s, i, a, j, b in pairs:
-        ga, gb = group_of.get(a.id), group_of.get(b.id)
-        if ga is None and gb is None:
-            g = {"members": {i: a, j: b}, "scores": [s]}
-            groups_data.append(g)
-            group_of[a.id] = group_of[b.id] = g
-        elif (ga is None) != (gb is None):
-            g, new, new_idx = (gb, a, i) if ga is None else (ga, b, j)
-            if new_idx in g["members"]:
-                continue
-            scores = []
-            for m in g["members"].values():
-                sc = pair_score.get((m.id, new.id))
-                if sc is None:
-                    break
-                scores.append(sc)
-            else:
-                g["members"][new_idx] = new
-                g["scores"].extend(scores)
-                group_of[new.id] = g
+                    pairs.append((s, i, a, j, b, None))
 
     match_groups: list[MatchGroup] = []
-    for g in groups_data:
+    for g in _assign_best_first(pairs, pair_score):
         members = [g["members"][k] for k in sorted(g["members"])]
         for k, t in g["members"].items():
             used_ids[k].add(t.id)
@@ -319,26 +343,137 @@ def fuzzy_match_nway(
 
 
 # --------------------------------------------------------------------------
+# Phase 2b: probabilistic rescue (optional, Splink)
+# --------------------------------------------------------------------------
+
+def probabilistic_match_nway(
+    sources: list[list[Transaction]],
+    amount_tolerance: float,
+    date_tolerance_days: int,
+    min_probability: float,
+    used_ids: list[set[str]],
+    train_ids: list[set[str]],
+    ignore_sign: bool = False,
+    notes: list[str] | None = None,
+) -> tuple[list[MatchGroup], dict[str, list[Transaction]]]:
+    """Second pass: score what the rules left unmatched with a Splink model and link the likely pairs.
+
+    The model learns from every record not already matched exactly (``train_ids`` holds, per source, the ids
+    that must NOT be used for training), but only pairs of still-unmatched transactions can be linked.
+    It never overrides a rule-based match. If Splink is missing, the data is too small or training fails, the
+    reason is appended to ``notes`` and nothing changes.
+    """
+    from . import probabilistic as P
+
+    def note(msg: str) -> None:
+        if notes is not None:
+            notes.append(msg)
+
+    if min(sum(1 for t in src if t.id not in used_ids[i]) for i, src in enumerate(sources)) == 0:
+        return [], _unmatched(sources, used_ids)          # nothing left on some side: nothing to rescue
+    pool = [[t for t in src if t.id not in train_ids[i]] for i, src in enumerate(sources)]
+    left = {t.id for i, src in enumerate(sources) for t in src if t.id not in used_ids[i]}
+    try:
+        raw, skipped = P.score_pairs(pool, amount_tolerance, date_tolerance_days, min_probability, ignore_sign, left)
+    except P.ProbabilisticUnavailable as e:
+        note(f"Probabilistic pass skipped: {e}")
+        return [], _unmatched(sources, used_ids)
+    for reason in skipped:
+        note(f"Probabilistic pass skipped for {reason}")
+
+    pair_score: dict[tuple[str, str], float] = {}
+    pairs = []
+    for prob, i, a, j, b, evidence in raw:
+        pair_score[(a.id, b.id)] = pair_score[(b.id, a.id)] = prob
+        pairs.append((prob, i, a, j, b, evidence))
+
+    match_groups: list[MatchGroup] = []
+    for g in _assign_best_first(pairs, pair_score):
+        members = [g["members"][k] for k in sorted(g["members"])]
+        for k, t in g["members"].items():
+            used_ids[k].add(t.id)
+        evidence: dict[str, list[float]] = {}
+        for ev in g["extra"]:
+            for label, weight in (ev or {}).items():
+                evidence.setdefault(label, []).append(weight)
+        probability = round(sum(g["scores"]) / len(g["scores"]), 3)
+        match_groups.append(MatchGroup(
+            id=_group_id(),
+            match_type=MatchType.PROBABILISTIC,
+            confidence=probability,
+            match_criteria={"probabilistic": True, "probability": probability,
+                            "evidence": {k: round(sum(v) / len(v), 1) for k, v in evidence.items()}},
+            members=[_member(t) for t in members],
+        ))
+    if match_groups:
+        note(f"Probabilistic pass matched {len(match_groups)} more group(s) that the rules missed.")
+    return match_groups, _unmatched(sources, used_ids)
+
+
+# --------------------------------------------------------------------------
 # Phase 3: partial / one-to-many
 # --------------------------------------------------------------------------
+
+_NAME_STOP = {"imps", "neft", "rtgs", "upi", "from", "payment", "payments", "pvt", "ltd", "inc", "llc", "the", "and", "for",
+              "transfer", "fund", "icici", "hdfc", "axis", "sbin", "razorpay", "invoice", "deposit", "paid", "online"}
+
+
+def _name_tokens(t: Transaction) -> set[str]:
+    return {w for w in re.findall(r"[a-z]{3,}", f"{t.vendor} {t.description}".lower()) if w not in _NAME_STOP}
+
+
+def _support(anchor: Transaction, members: list[Transaction]) -> str:
+    """Why a many-to-one group is believable beyond its amounts: 'reference' (a member carries the anchor's own ID),
+    'name' (a member shares a distinctive word with the anchor's name) or '' (amounts and dates only)."""
+    ref = _normalize_ref(anchor.reference) if anchor.reference else ""
+    if ref and any(m.reference and _normalize_ref(m.reference) == ref for m in members):
+        return "reference"
+    tokens = _name_tokens(anchor)
+    if tokens and any(tokens & _name_tokens(m) for m in members):
+        return "name"
+    return ""
+
+
+def _reference_compatible(anchor: Transaction, candidates: list[Transaction]) -> list[Transaction]:
+    """If the anchor carries an ID (a booking / invoice number), another item with a DIFFERENT ID is a different
+    thing and cannot be one of its parts. Items without an ID stay eligible."""
+    ref = _normalize_ref(anchor.reference) if anchor.reference else ""
+    if not ref:
+        return candidates
+    return [t for t in candidates if not t.reference or _normalize_ref(t.reference) == ref]
+
+
+UNSUPPORTED_CONFIDENCE = 0.5     # a many-to-one group that only agrees on amounts and dates
+
+PARTIAL_NODE_BUDGET = 15_000     # search steps per transaction; keeps worst-case run time predictable
+
 
 def _find_combination(target: float, candidates: list[Transaction], tolerance: float,
                       max_size: int = MAX_PARTIAL_SIZE) -> list[Transaction] | None:
     """Find 2..max_size candidates whose amounts sum to ``target`` (same sign) within tolerance.
 
-    Depth-first subset-sum over candidates sorted by size, with pruning. Deterministic.
+    Depth-first subset-sum over candidates sorted by size, pruned when the remaining amount cannot be reached
+    with the slots left, and capped by a step budget. Deterministic.
     """
     want = abs(target)
     cands = sorted((c for c in candidates if abs(c.amount) > tolerance), key=lambda c: -abs(c.amount))
+    amounts = [abs(c.amount) for c in cands]
+    if sum(amounts[:max_size]) + tolerance + _EPS < want:
+        return None
     chosen: list[Transaction] = []
+    steps = [0]
 
     def dfs(start: int, remaining: float) -> bool:
         if abs(remaining) <= tolerance + _EPS:
             return len(chosen) >= 2
-        if len(chosen) >= max_size:
+        slots = max_size - len(chosen)
+        steps[0] += 1
+        if slots <= 0 or steps[0] > PARTIAL_NODE_BUDGET:
             return False
         for i in range(start, len(cands)):
-            amount = abs(cands[i].amount)
+            amount = amounts[i]
+            if remaining > amount * slots + tolerance + _EPS:
+                break                               # this and every later (smaller) candidate cannot reach it
             if amount > remaining + tolerance + _EPS:
                 continue
             chosen.append(cands[i])
@@ -387,6 +522,7 @@ def partial_match_nway(
                     and (ignore_sign or (1 if t.amount >= 0 else -1) == sign)
                     and abs(t.amount) <= limit
                 ]
+                pool = _reference_compatible(t_anchor, pool)
                 if len(pool) < 2:
                     continue
                 pool.sort(key=lambda t: (abs(_ordinal(t.date) - center), t.id))
@@ -396,11 +532,12 @@ def partial_match_nway(
                 used_ids[anchor_idx].add(t_anchor.id)
                 for t in combo:
                     used_ids[other_idx].add(t.id)
+                support = _support(t_anchor, combo)
                 match_groups.append(MatchGroup(
                     id=_group_id(),
                     match_type=MatchType.PARTIAL,
-                    confidence=0.85,
-                    match_criteria={"partial": True, "amount": True, "date": True},
+                    confidence=0.85 if support else UNSUPPORTED_CONFIDENCE,
+                    match_criteria={"partial": True, "amount": True, "date": True, "support": support or "none"},
                     members=[_member(t_anchor)] + [_member(t) for t in combo],
                 ))
 
@@ -453,11 +590,18 @@ def combination_match_nway(
                             and (ignore_sign or (1 if t.amount >= 0 else -1) == seed_sign)
                             and _vendor_similarity(seed.vendor, t.vendor) >= vendor_similarity_threshold)
 
+                if (len(index_a.window(center, date_tolerance_days)) > MAX_COMBO_WINDOW
+                        or len(index_b.window(center, date_tolerance_days)) > MAX_COMBO_WINDOW):
+                    continue                # too many look-alikes around this date: sums would match by coincidence
                 near = lambda t: (abs(_ordinal(t.date) - center), t.id)  # noqa: E731
                 pool_a = sorted((t for t in index_a.window(center, date_tolerance_days)
                                  if compatible(t, used_ids[a_idx])), key=near)[:MAX_COMBO_POOL - 1]
                 pool_b = sorted((t for t in index_b.window(center, date_tolerance_days)
                                  if compatible(t, used_ids[b_idx])), key=near)[:MAX_COMBO_POOL]
+                # an item on the other side that carries an ID must carry one of OUR IDs (it is a part of one of these)
+                a_refs = {_normalize_ref(t.reference) for t in [seed] + pool_a if t.reference}
+                if a_refs:
+                    pool_b = [t for t in pool_b if not t.reference or _normalize_ref(t.reference) in a_refs]
                 if not pool_a or len(pool_b) < 2:
                     continue
 
@@ -492,7 +636,8 @@ def combination_match_nway(
                     id=_group_id(),
                     match_type=MatchType.COMBINATION,
                     confidence=0.7,
-                    match_criteria={"combination": True, "amount": True, "date": True, "vendor": True},
+                    match_criteria={"combination": True, "amount": True, "date": True, "vendor": True,
+                                    "support": _support(seed, list(subset_b)) or "none"},
                     members=[_member(t) for t in subset_a] + [_member(t) for t in subset_b],
                 ))
 
@@ -509,8 +654,14 @@ def run_matching_nway(
     date_tolerance_days: int = DEFAULT_DATE_TOLERANCE_DAYS,
     vendor_similarity_threshold: float = DEFAULT_VENDOR_SIMILARITY,
     ignore_sign: bool = False,
+    engine: str = "rules",
+    min_probability: float = 0.7,
+    notes: list[str] | None = None,
 ) -> tuple[list[MatchGroup], dict[str, list[Transaction]]]:
     """Run all matching phases across N sources.
+
+    ``engine="probabilistic"`` adds a Splink pass after the rules (see :mod:`yoraito_recon.probabilistic`);
+    explanations of anything skipped or added are appended to ``notes``.
 
     Returns: (all_match_groups, unmatched_per_source) where the unmatched dict is keyed
     ``source_0``, ``source_1`` ... in the order the sources were passed.
@@ -520,6 +671,7 @@ def run_matching_nway(
 
     groups, _ = exact_match_nway(sources, amount_tolerance, date_tolerance_days, used_ids, ignore_sign)
     all_groups.extend(groups)
+    after_exact = [set(u) for u in used_ids]
     groups, _ = fuzzy_match_nway(sources, amount_tolerance, date_tolerance_days,
                                  vendor_similarity_threshold, used_ids, ignore_sign)
     all_groups.extend(groups)
@@ -528,6 +680,10 @@ def run_matching_nway(
     groups, _ = combination_match_nway(sources, amount_tolerance, date_tolerance_days,
                                        vendor_similarity_threshold, used_ids, ignore_sign)
     all_groups.extend(groups)
+    if engine == "probabilistic":     # last: it may only rescue what every rule-based pass left unmatched
+        groups, _ = probabilistic_match_nway(sources, amount_tolerance, date_tolerance_days, min_probability,
+                                             used_ids, after_exact, ignore_sign, notes)
+        all_groups.extend(groups)
 
     return all_groups, _unmatched(sources, used_ids)
 
@@ -549,24 +705,30 @@ def generate_exceptions_nway(
     matched_ids = {m.transaction_id for g in all_groups for m in g.members}
     exceptions: list[Exception_] = []
 
+    # per source: unmatched-by-any-group transactions sorted by amount, so near-misses are found by bisect
+    sorted_pool: list[tuple[list[float], list[Transaction]]] = []
+    for txns in sources:
+        items = sorted((t for t in txns if t.id not in matched_ids), key=lambda t: _amount_key(t, ignore_sign))
+        sorted_pool.append(([_amount_key(t, ignore_sign) for t in items], items))
+
     for i, _ in enumerate(sources):
         for t in unmatched.get(f"source_{i}", []):
             best, best_conf = None, 0.0
-            for j, other_txns in enumerate(sources):
+            key = _amount_key(t, ignore_sign)
+            reach = max(1.0, 0.01 * abs(t.amount))
+            for j, (keys, items) in enumerate(sorted_pool):
                 if j == i:
                     continue
-                for o in other_txns:
-                    if o.id in matched_ids:
-                        continue
+                for o in items[bisect_left(keys, key - reach - _EPS):bisect_right(keys, key + reach + _EPS)]:
                     diff = _amt_diff(t.amount, o.amount, ignore_sign)
-                    if diff > max(1.0, 0.01 * abs(t.amount)):
+                    if diff > reach:
                         continue
                     conf = 0.5 if diff <= amount_tolerance + _EPS else 0.3
                     if _date_diff_days(t.date, o.date) <= 7:
                         conf += 0.2
                     if _vendor_similarity(t.vendor, o.vendor) > 0.5:
                         conf += 0.2
-                    if conf > best_conf:
+                    if conf > best_conf or (conf == best_conf and best is not None and o.id < best.id):
                         best, best_conf = o, conf
 
             label = _label(t)

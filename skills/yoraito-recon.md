@@ -30,7 +30,7 @@ Run the matching engine across **all** ingested sources (needs at least 2). Repl
 user already resolved/dismissed keep their state.
 
 ```
-recon_match(amount_tolerance=0.01, date_tolerance=3, vendor_threshold=0.8, ignore_sign=False)
+recon_match(amount_tolerance=0.01, date_tolerance=3, vendor_threshold=0.8, ignore_sign=False, engine="rules", min_probability=0.7)
 ```
 
 ### recon_exceptions
@@ -51,12 +51,22 @@ recon_resolve_exception(exception_id="exc_txn_src_gl_ab12cd34_5", status="dismis
 ### recon_summary
 Sources, counts, match rate, open exceptions, and whether results are stale (sources changed since the last run).
 
+`recon_ingest` handles messy files (preamble above the table, Withdrawal/Deposit columns, footers); check the returned
+`columns` and `warnings`. After `recon_match`, `recon_match`/`recon_summary` list the available **totals** links and `recon_totals` returns their rows (aggregate comparisons by reference
+and settlement date, e.g. payments per booking, or processor batches against bank credits) - use them when one-to-one matching looks poor.
+
 ### recon_report
 Plain-text reconciliation report.
 
 ### recon_export_excel  (WRITES a file)
 Write the Excel reconciliation workbook (Summary, Matches, Exceptions, one sheet per source) to `out_path`.
 Pass `history_id` to export a saved run. Only call it when the user asked for the Excel output.
+
+`engine="probabilistic"` adds a Splink pass for what the rules left unmatched (needs the optional dependency; if it cannot run,
+`summary.notes` says why and the rules result is used). Probabilistic matches carry `criteria.evidence` (per-field match weights).
+
+### recon_find_duplicates
+Items that look entered twice within one source (same amount, close dates, same vendor/reference, typos tolerated). No AI needed.
 
 ### recon_history
 Saved reconciliations (every `recon_match` run is recorded): name, date, files, match rate, open items.

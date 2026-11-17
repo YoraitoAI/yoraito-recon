@@ -88,7 +88,20 @@
   tr.g-even td { background:#f4fbf5; } tr.g-odd td { background:#fff; } tr.open td { background:#fff7f7; } tr.closed td { background:#f3f3f3; color:#777; }
   .m { display:flex; gap:8px; align-items:baseline; white-space:nowrap; } .m .s { font-weight:600; min-width:60px; } .m .amt { font-variant-numeric:tabular-nums; min-width:80px; text-align:right; }
   .typebadge { display:inline-block; border-radius:6px; padding:1px 8px; font-size:.74rem; font-weight:700; }
-  .typebadge.exact { background:#d4edda; color:#14562d; } .typebadge.fuzzy { background:#fff3cd; color:#7a5200; } .typebadge.partial { background:#e0e7ff; color:#2c3e9e; } .typebadge.combination { background:#f3e8ff; color:#6a2eb0; }
+  .typebadge.exact { background:#d4edda; color:#14562d; } .typebadge.fuzzy { background:#fff3cd; color:#7a5200; } .typebadge.partial { background:#e0e7ff; color:#2c3e9e; } .typebadge.probabilistic { background:#ffe3ef; color:#a3195b; }
+  .typebadge.bad { background:#fde0e0; color:#a32020; } .typebadge.muted { background:#e9ebf3; color:#555a70; }
+  .staged-card { border:1px solid var(--line); border-radius:9px; background:#f8f9fe; padding:10px; }
+  .staged-card .staged-row { background:none; border:none; padding:0; }
+  .staged-card details.cols { margin-top:8px; } .staged-card details.cols summary { font-size:.84rem; color:var(--ink); }
+  .map-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); gap:8px 12px; margin:10px 0; }
+  .map-grid select { max-width:100%; } table.mini th, table.mini td { padding:3px 8px; font-size:.76rem; }
+  .chips-row { display:flex; gap:6px; flex-wrap:wrap; margin:8px 0; }
+  .chip-btn.on { background:var(--brand); color:#fff; border-color:var(--brand); }
+  .tlist th { max-width:190px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .chip-btn { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .tlist .items { display:grid; grid-template-columns:1fr 1fr; gap:12px; background:#fafbff; } .tlist .items h5 { font-size:.78rem; color:var(--muted); margin-bottom:3px; }
+  .banner.info { background:#e8efff; color:#2c3e9e; }
+  .typebadge.combination { background:#f3e8ff; color:#6a2eb0; }
   .legend { display:flex; gap:14px; flex-wrap:wrap; font-size:.8rem; color:var(--muted); margin-bottom:12px; } .legend div { display:flex; gap:6px; align-items:center; }
   .muted { color:var(--muted); font-size:.85rem; } .empty { text-align:center; padding:34px 10px; color:var(--muted); }
   .empty b { display:block; color:var(--ink); font-size:1.05rem; margin-bottom:4px; }
@@ -170,7 +183,16 @@
           <label>Amount tolerance <input type="number" id="tol-amount" value="0.01" step="0.01" min="0"><span class="hint">How far two amounts may differ</span></label>
           <label>Date tolerance (days) <input type="number" id="tol-date" value="3" step="1" min="0"><span class="hint">How far apart the dates may be</span></label>
           <label>Name similarity (0–1) <input type="number" id="tol-vendor" value="0.8" step="0.05" min="0" max="1"><span class="hint">Used for fuzzy matching</span></label>
+          <label>Totals tolerance (%) <input type="number" id="tol-totals" value="0.1" step="0.1" min="0" max="50"><span class="hint">Totals within this % count as “close”. Use 2–3 to absorb gateway fees.</span></label>
           <label>Name this reconciliation <input type="text" id="run-name" placeholder="optional, e.g. October bank rec" maxlength="120"></label>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <label>Matching engine
+            <select id="engine"><option value="rules">Rules (fast, recommended)</option>
+              <option value="probabilistic">Rules + Probabilistic (Splink)</option></select>
+            <span class="hint" id="engine-hint" style="max-width:420px"></span></label>
+          <label id="minprob-wrap" hidden>Minimum match probability
+            <input type="number" id="min-prob" value="0.7" step="0.05" min="0.5" max="0.99"><span class="hint">Higher = stricter</span></label>
         </div>
         <div class="row" style="margin-top:12px;align-items:center">
           <label class="check"><input type="checkbox" id="ignore-sign"> Ignore the +/− sign <span class="hint">(use when a ledger credit is the bank's debit)</span></label>
@@ -259,6 +281,7 @@ function dialog(title, text, {input, okLabel = 'OK', danger = false, placeholder
 const TYPE_INFO = {
   exact: ['Exact', 'Same reference, amount and date (within tolerance).'],
   fuzzy: ['Fuzzy', 'Same amount and date, similar name — no reference needed.'],
+  probabilistic: ['Probabilistic', 'Learned from your data: likely the same item although the rules rejected it. The evidence shows what drove it.'],
   partial: ['Partial', 'One item equals the sum of several (e.g. one payment for 3 invoices).'],
   combination: ['Combination', 'Several items on one side equal the sum of several on the other.'],
 };
@@ -273,6 +296,10 @@ const ICONS = {
 /* ---------- shared results view (used by the live page and by History) ---------- */
 const txnMeta = t => [t.date, t.reference, t.vendor].filter(Boolean).join(' · ');
 function memberLine(m) { return el('div', {class: 'm'}, el('span', {class: 's'}, m.source_name || '?'), el('span', {class: 'amt'}, money(m.amount)), el('span', {class: 'muted'}, txnMeta(m))); }
+function evidenceLine(g) {
+  const ev = (g.criteria && g.criteria.evidence) || {}, parts = Object.entries(ev).map(([k, v]) => `${k} ${v > 0 ? '+' : ''}${v}`);
+  return parts.length ? el('div', {class: 'hint', title: 'Match weights (log2): positive supports the match, negative argues against it'}, parts.join(' · ')) : null;
+}
 function typeBadge(t) { const i = TYPE_INFO[t] || [t, '']; return el('span', {class: 'typebadge ' + t, title: i[1]}, i[0]); }
 function matchesText(s, q) { return !q || s.toLowerCase().includes(q.toLowerCase()); }
 const txnText = t => [t.source_name, t.date, t.reference, t.vendor, t.description, t.amount].join(' ');
@@ -287,11 +314,17 @@ function resultsView(data, vs, opts) {
   const root = el('div');
   const open = s.open_exceptions, closed = s.exceptions - open;
 
-  // status banner
-  if (open === 0) root.append(el('div', {class: 'banner ok'}, el('b', {}, 'Reconciled ✓ '),
+  // status banner: driven by everything that still needs a human (transactions nothing explains + totals that differ)
+  const review = s.to_review != null ? s.to_review : open;
+  if (review === 0) root.append(el('div', {class: 'banner ok'}, el('b', {}, 'Reconciled ✓ '),
     s.unmatched_transactions ? `${closed} unmatched item(s) were resolved or dismissed.` : 'Every transaction was matched.'));
-  else root.append(el('div', {class: 'banner warn'}, el('b', {}, `${open} item${open === 1 ? '' : 's'} need${open === 1 ? 's' : ''} your review. `),
-    'Open the “Needs review” tab to resolve or dismiss them.'));
+  else root.append(el('div', {class: 'banner warn'}, el('b', {}, `${review.toLocaleString()} item${review === 1 ? '' : 's'} to check. `),
+    [open ? `${open.toLocaleString()} transaction(s) in “Needs review”` : null, s.totals_attention ? `${s.totals_attention.toLocaleString()} total(s) that differ in “Totals”` : null].filter(Boolean).join(' · ') + '.',
+    s.covered_by_totals ? ` ${s.covered_by_totals.toLocaleString()} transaction(s) are already explained by totals.` : ''));
+
+  for (const n of (s.notes || [])) root.append(el('div', {class: 'banner info'}, 'ℹ ' + n));
+  if (s.low_confidence_groups) root.append(el('div', {class: 'banner warn'}, `⚠ ${s.low_confidence_groups} match(es) are LOW confidence (50%): the amounts and dates fit, but no shared ID or name supports them. Check them in the Matched tab before trusting them.`));
+  if ((data.totals || []).length) root.append(el('div', {class: 'banner info'}, `ℹ ${data.totals.length} aggregate comparison(s) found by TOTALS (batches, instalments) — open the Totals tab; they are not counted in the match rate above.`));
 
   // stats
   const tile = (v, l, extra) => el('div', {class: 'stat'}, el('b', {}, v), el('span', {}, l), extra);
@@ -301,13 +334,15 @@ function resultsView(data, vs, opts) {
     tile(s.match_rate + '%', 'Match rate', el('div', {class: 'bar'}, el('i', {style: `width:${Math.min(100, s.match_rate)}%`})))));
 
   // tabs
-  const tabs = [['matches', 'Matched', null], ['review', 'Needs review', open || null], ['sources', 'By source', null]];
-  if (!readonly) tabs.push(['ai', 'AI insights', null]);
+  const tabs = [['matches', 'Matched', null], ['review', 'Needs review', open || null]];
+  if ((data.totals || []).length) tabs.push(['totals', 'Totals', null]);
+  tabs.push(['sources', 'By source', null]);
+  if (!readonly) tabs.push(['insights', 'Insights', null]);
   const tabBar = el('div', {class: 'tabs', role: 'tablist'}), body = el('div');
   const show = key => {
     vs.tab = key;
     for (const b of tabBar.children) b.classList.toggle('active', b.dataset.tab === key);
-    body.replaceChildren({matches: matchesTab, review: reviewTab, sources: sourcesTab, ai: aiTab}[key](data, vs, opts));
+    body.replaceChildren({matches: matchesTab, review: reviewTab, totals: totalsTab, sources: sourcesTab, insights: insightsTab}[key](data, vs, opts));
   };
   for (const [key, label, pill] of tabs) tabBar.append(el('button', {class: 'tab', 'data-tab': key, role: 'tab', onclick: () => show(key)}, label, pill ? el('span', {class: 'pill'}, pill) : null));
   root.append(tabBar, body);
@@ -333,7 +368,7 @@ function matchesTab(data, vs, opts) {
     list.replaceChildren(el('table', {},
       el('thead', {}, el('tr', {}, ...['Group', 'Type', 'Confidence', 'Transactions in the group', 'Difference'].map((h, i) => el('th', {class: i === 2 || i === 4 ? 'num' : ''}, h)))),
       el('tbody', {}, rows.map(([g, i]) => { const d = groupDiff(g, params.ignore_sign), bad = Math.abs(d) > (params.amount_tolerance || 0) + 1e-6;
-        return el('tr', {class: i % 2 ? 'g-odd' : 'g-even'}, el('td', {}, 'G' + String(i + 1).padStart(3, '0')), el('td', {}, typeBadge(g.type)),
+        return el('tr', {class: i % 2 ? 'g-odd' : 'g-even'}, el('td', {}, 'G' + String(i + 1).padStart(3, '0')), el('td', {}, typeBadge(g.type), evidenceLine(g)),
           el('td', {class: 'num'}, Math.round(g.confidence * 100) + '%'), el('td', {}, g.members.map(memberLine)),
           el('td', {class: 'num ' + (bad ? 'diff-bad' : 'diff-ok')}, money(d))); }))));
   };
@@ -398,13 +433,77 @@ function sourcesTab(data) {
       el('td', {class: 'num'}, (unmatched[s.id] || []).length), el('td', {class: 'num'}, money(sum(unmatched[s.id]))))))));
 }
 
-function aiTab() {
-  const out = el('div', {style: 'margin-top:10px'});
-  return el('div', {}, el('p', {class: 'muted'}, 'Looks for duplicates, outliers and round-number transactions. Needs an AI provider (see the “AI” badge in the sidebar); otherwise nothing is analysed.'),
-    el('button', {class: 'btn', style: 'margin-top:8px', onclick: async ev => { ev.target.disabled = true; out.textContent = 'Analysing…';
-      try { const r = await api('/api/anomalies'); out.replaceChildren(r.anomalies.length ? el('ul', {style: 'margin-left:18px'}, r.anomalies.map(a => el('li', {}, a)))
-        : el('p', {class: 'muted'}, aiConfigured ? 'No anomalies reported.' : 'AI is not configured, so no analysis was run.')); }
-      catch (err) { out.textContent = ''; toast(err.message, true); } ev.target.disabled = false; }}, 'Run AI anomaly detection'), out);
+const T_CLASS = {balanced: 'exact', close: 'exact', a_higher: 'fuzzy', b_higher: 'fuzzy', only_a: 'bad', only_b: 'muted'};
+const tLabel = (L, k) => ({balanced: 'Balanced', close: 'Close (small difference)', a_higher: `${L.a_source} higher`, b_higher: `${L.b_source} higher`,
+  only_a: `Only in ${L.a_source}`, only_b: `Only in ${L.b_source}`})[k];
+const itemLine = i => el('div', {class: 'm'}, el('span', {class: 'amt'}, money(i.amount)), el('span', {class: 'muted'}, [i.date, i.reference, i.note].filter(Boolean).join(' · ')));
+
+function totalsTab(data, vs) {
+  const links = data.totals || [], wrap = el('div');
+  if (vs.link >= links.length) vs.link = 0;
+  const L = links[vs.link], sm = L.summary;
+  if (vs.tstatus === 'attention' && sm.a_higher + sm.b_higher + sm.only_a === 0) vs.tstatus = 'all';   // nothing to chase: show everything
+  const list = el('div', {class: 'tablewrap tlist'});
+  const wanted = r => vs.tstatus === 'all' ? true : vs.tstatus === 'attention' ? ['a_higher', 'b_higher', 'only_a'].includes(r.status) : r.status === vs.tstatus;
+  const redraw = () => {
+    const all = L.rows.filter(wanted).filter(r => matchesText([r.key, r.label].join(' '), vs.q_totals));
+    if (!all.length) { list.replaceChildren(el('div', {class: 'empty'}, el('b', {}, 'Nothing in this view'), 'Pick another status above.')); return; }
+    const rows = all.slice(0, vs.tlimit), body = [];
+    for (const r of rows) {
+      const k = vs.link + '|' + r.key, open = !!vs.openRows[k];
+      body.push(el('tr', {}, el('td', {}, el('button', {class: 'btn link small', onclick: () => { vs.openRows[k] = !open; redraw(); }}, open ? '▾' : '▸'), ' ', r.key,
+          r.label ? el('div', {class: 'muted'}, r.label) : null,
+          r.probability != null ? el('div', {class: 'hint'}, `Match probability ${Math.round(r.probability * 100)}% · evidence: ` + Object.entries(r.evidence || {}).map(([k, v]) => `${k} ${v}`).join(', ')) : null),
+        el('td', {class: 'num'}, r.a_count), el('td', {class: 'num'}, money(r.a_total)), el('td', {class: 'num'}, r.b_count), el('td', {class: 'num'}, money(r.b_total)),
+        el('td', {class: 'num ' + (r.status === 'balanced' ? 'diff-ok' : 'diff-bad')}, money(r.difference)),
+        el('td', {}, el('span', {class: 'typebadge ' + T_CLASS[r.status]}, tLabel(L, r.status)))));
+      if (open) body.push(el('tr', {}, el('td', {colspan: 7, class: 'items'},
+        el('div', {}, el('h5', {}, `${L.a_source} (${r.a_count})`), r.a_items.map(itemLine), r.a_more ? el('div', {class: 'hint'}, `+ ${r.a_more} more`) : null),
+        el('div', {}, el('h5', {}, `${L.b_source} (${r.b_count})`), r.b_items.map(itemLine), r.b_more ? el('div', {class: 'hint'}, `+ ${r.b_more} more`) : null))));
+    }
+    list.replaceChildren(el('table', {},
+      el('thead', {}, el('tr', {}, ...[L.key_label, `${L.a_source} items`, `${L.a_source} total`, `${L.b_source} items`, `${L.b_source} total`, 'Difference', 'Status']
+        .map((x, i) => el('th', {class: i >= 1 && i <= 5 ? 'num' : '', title: x}, x)))), el('tbody', {}, body)),
+      all.length > rows.length ? el('div', {style: 'margin-top:8px'}, el('button', {class: 'btn sec small', onclick: () => { vs.tlimit += 200; redraw(); }}, `Show more (${all.length - rows.length} left)`)) : null);
+  };
+  const chip = (key, label, n) => el('button', {class: 'chip-btn' + (vs.tstatus === key ? ' on' : ''), onclick: () => { vs.tstatus = key; vs.tlimit = 100; wrap.replaceWith(totalsTab(data, vs)); }}, n == null ? label : `${label} (${n})`);
+  wrap.append(
+    links.length > 1 ? el('div', {class: 'chips-row'}, links.map((x, i) => el('button', {class: 'chip-btn' + (i === vs.link ? ' on' : ''),
+      onclick: () => { vs.link = i; vs.tstatus = 'attention'; vs.tlimit = 100; wrap.replaceWith(totalsTab(data, vs)); }}, x.title))) : el('h3', {style: 'font-size:1rem'}, L.title),
+    el('p', {class: 'muted', style: 'margin:4px 0 8px'}, L.note),
+    el('p', {}, el('b', {}, `${L.a_source}: ${money(sm.a_total)}`), ` · `, el('b', {}, `${L.b_source}: ${money(sm.b_total)}`), ` · difference `, el('b', {}, money(sm.difference))),
+    el('div', {class: 'chips-row'}, chip('attention', 'Needs attention', sm.a_higher + sm.b_higher + sm.only_a), chip('balanced', 'Balanced', sm.balanced), sm.close ? chip('close', 'Close', sm.close) : null,
+      chip('a_higher', `${L.a_source} higher`, sm.a_higher), chip('b_higher', `${L.b_source} higher`, sm.b_higher), chip('only_a', `Only in ${L.a_source}`, sm.only_a),
+      chip('only_b', `Only in ${L.b_source}`, sm.only_b), chip('all', 'All', sm.rows)),
+    el('div', {class: 'toolbar'}, searchBox(vs, 'q_totals', redraw)), list);
+  redraw();
+  return wrap;
+}
+
+function insightsTab() {
+  const dupOut = el('div', {style: 'margin-top:10px'}), aiOut = el('div', {style: 'margin-top:10px'});
+  const dupBtn = el('button', {class: 'btn', onclick: ev => busy(ev.currentTarget, 'Checking…', async () => {
+    try {
+      const r = await api('/api/duplicates');
+      if (!r.duplicates.length) { dupOut.replaceChildren(el('p', {class: 'muted'}, 'No possible duplicates found.')); return; }
+      dupOut.replaceChildren(el('div', {class: 'tablewrap'}, el('table', {},
+        el('thead', {}, el('tr', {}, ...['File', 'Likelihood', 'Item 1', 'Item 2'].map(x => el('th', {}, x)))),
+        el('tbody', {}, r.duplicates.map(d => el('tr', {}, el('td', {}, d.source_name),
+          el('td', {title: d.method === 'splink' ? 'Probabilistic model (Splink)' : 'Rule: same amount, same reference or vendor, dates close'}, Math.round(d.probability * 100) + '%'),
+          el('td', {}, memberLine(d.a)), el('td', {}, memberLine(d.b))))))));
+    } catch (err) { toast(err.message, true); }
+  })}, 'Check for duplicates');
+  const aiBtn = el('button', {class: 'btn', onclick: async ev => { ev.target.disabled = true; aiOut.textContent = 'Analysing…';
+    try { const r = await api('/api/anomalies'); aiOut.replaceChildren(r.anomalies.length ? el('ul', {style: 'margin-left:18px'}, r.anomalies.map(a => el('li', {}, a)))
+      : el('p', {class: 'muted'}, aiConfigured ? 'No anomalies reported.' : 'AI is not configured, so no analysis was run.')); }
+    catch (err) { aiOut.textContent = ''; toast(err.message, true); } ev.target.disabled = false; }}, 'Run AI anomaly detection');
+  return el('div', {},
+    el('h3', {style: 'font-size:1rem'}, 'Possible duplicates'),
+    el('p', {class: 'muted'}, 'Items that look like the same transaction entered twice within one file (same amount, close dates, same vendor or reference — typos tolerated). Works without AI.'),
+    el('div', {style: 'margin-top:8px'}, dupBtn), dupOut,
+    el('h3', {style: 'font-size:1rem;margin-top:22px'}, 'AI anomaly detection'),
+    el('p', {class: 'muted'}, 'Outliers and round-number transactions. Needs an AI provider (see the “AI” badge in the sidebar).'),
+    el('div', {style: 'margin-top:8px'}, aiBtn), aiOut);
 }
 
 async function setStatus(e, status, onChange) {
@@ -421,7 +520,7 @@ async function setStatus(e, status, onChange) {
 
 /* ---------- RECONCILE PAGE ---------- */
 let state = null, aiConfigured = false, lastIngest = {}, staged = [];
-const liveVS = {tab: 'matches', status: 'open', type: 'all', q_matches: '', q_review: ''};
+const liveVS = {tab: 'matches', status: 'open', type: 'all', q_matches: '', q_review: '', link: 0, tstatus: 'attention', q_totals: '', tlimit: 100, openRows: {}};
 const usedTypes = () => new Set([...state.sources.map(s => s.type), ...staged.map(f => f.type)]);
 
 function guessType(name) {
@@ -434,33 +533,83 @@ function guessType(name) {
   return ['gl', 'bank', 'subledger', 'processor'].find(t => !used.has(t)) || by || 'gl';
 }
 
+const MAP_FIELDS = [['date', 'Date'], ['amount', 'Amount'], ['money_out', 'Money out (withdrawal / debit)'], ['money_in', 'Money in (deposit / credit)'],
+  ['reference', 'Reference / ID'], ['vendor', 'Name / vendor'], ['description', 'Description'], ['settlement_date', 'Settlement date'],
+  ['gross_amount', 'Gross amount (before fees)']];
+const isInfoWarning = w => /^Amount = |were skipped/.test(w);
+
+function defaultName(file, type) {
+  let n = file.name.replace(/\.[^.]+$/, '').replace(/\([^)]*\)/g, ' ').replace(/\s+\d+$/, '').replace(/\s+/g, ' ').trim();
+  if (!n || n.length > 24) n = SRC_LABEL[type] || 'Source';
+  const taken = new Set([...state.sources.map(s => s.name), ...staged.filter(s => s.nameAuto !== undefined).map(s => s.name)]);
+  let out = n, k = 2;
+  while (taken.has(out)) out = `${n} ${k++}`;
+  return out;
+}
+
 function addStaged(files) {
   const ok = /\.(csv|xlsx|pdf)$/i;
   for (const f of files) {
     if (!ok.test(f.name)) { toast(`“${f.name}” is not a CSV, Excel (.xlsx) or PDF file.`, true); continue; }
     if (f.size > 50 * 1024 * 1024) { toast(`“${f.name}” is larger than 50 MB.`, true); continue; }
-    staged.push({file: f, type: guessType(f.name), name: f.name.replace(/\.[^.]+$/, ''), error: ''});
+    const item = {file: f, type: guessType(f.name), name: '', nameAuto: true, error: '', preview: null, mapping: null, loading: false, open: false};
+    item.name = defaultName(f, item.type);
+    staged.push(item);
+    loadPreview(item);
   }
   renderStaged();
 }
 
+async function loadPreview(s) {
+  s.loading = true; renderStaged();
+  try {
+    const r = await api('/api/preview', {method: 'POST', body: form({file: s.file, source_type: s.type, column_mapping: s.mapping ? JSON.stringify(s.mapping) : ''})});
+    s.preview = r; s.mapping = {...r.mapping}; s.error = '';
+    if (r.header_confidence === 'low' || r.warnings.some(w => !isInfoWarning(w))) s.open = true;
+  } catch (err) { s.preview = null; s.error = err.message; }
+  s.loading = false; renderStaged();
+}
+
+function previewPanel(s) {
+  const p = s.preview;
+  if (!p) return s.loading ? el('div', {class: 'hint', style: 'margin-top:6px'}, 'Reading the file…') : null;
+  const st = p.stats, attention = p.warnings.filter(w => !isInfoWarning(w)), low = p.header_confidence === 'low';
+  const headline = `Table found on line ${p.header_row} · ${st.rows.toLocaleString()} rows · ` + (st.date_min ? `${st.date_min} → ${st.date_max}` : 'no valid dates')
+    + (st.credits || st.debits ? ` · ${st.credits} positive / ${st.debits} negative amounts` : '');
+  const pick = ([field, label]) => el('label', {}, label, el('select', {onchange: e => { s.mapping[field] = e.target.value; loadPreview(s); }},
+    el('option', {value: ''}, '— none —'), p.headers.map(hd => el('option', {value: hd, selected: s.mapping[field] === hd}, hd))));
+  return el('details', {class: 'cols', open: s.open, ontoggle: e => { s.open = e.target.open; }},
+    el('summary', {}, (low || attention.length ? '⚠ ' : '✓ ') + headline + (s.loading ? ' (updating…)' : '')),
+    low ? el('div', {class: 'warnings'}, '⚠ The header row was a close call — check the columns below.') : null,
+    attention.map(w => el('div', {class: 'warnings'}, '⚠ ' + w)),
+    el('div', {class: 'hint', style: 'margin-top:8px'}, 'How we read this file — change a column if it looks wrong. Use either Amount, or Money out + Money in.'),
+    el('div', {class: 'map-grid'}, MAP_FIELDS.map(pick)),
+    el('table', {class: 'mini'}, el('thead', {}, el('tr', {}, ...['Date', 'Amount', 'Reference', 'Name', 'Settlement', 'Gross'].map(x => el('th', {}, x)))),
+      el('tbody', {}, p.parsed_sample.slice(0, 3).map(r => el('tr', {}, el('td', {}, r.date), el('td', {class: 'num'}, money(r.amount)), el('td', {}, r.reference),
+        el('td', {}, (r.vendor || '').slice(0, 34)), el('td', {}, r.settlement_date || ''), el('td', {class: 'num'}, r.gross_amount == null ? '' : money(r.gross_amount)))))));
+}
+
 function renderStaged() {
   const box = $('staged'); box.replaceChildren();
-  staged.forEach((s, i) => box.append(el('div', {class: 'staged-row'},
-    el('div', {class: 'fname'}, s.file.name, el('div', {class: 'hint'}, (s.file.size / 1024).toFixed(0) + ' KB')),
-    el('label', {}, 'This file is a', el('select', {onchange: e => s.type = e.target.value},
-      Object.entries(SRC_LABEL).map(([v, l]) => el('option', {value: v, selected: s.type === v}, l)))),
-    el('label', {}, 'Display name', el('input', {type: 'text', value: s.name, maxlength: 80, oninput: e => s.name = e.target.value})),
-    el('button', {class: 'btn sec small', onclick: () => { staged.splice(i, 1); renderStaged(); }}, 'Remove'),
-    s.error ? el('div', {class: 'err'}, '⚠ ' + s.error) : null)));
+  staged.forEach((s, i) => box.append(el('div', {class: 'staged-card'},
+    el('div', {class: 'staged-row'},
+      el('div', {class: 'fname'}, s.file.name, el('div', {class: 'hint'}, (s.file.size / 1024).toFixed(0) + ' KB')),
+      el('label', {}, 'This file is a', el('select', {onchange: e => { s.type = e.target.value; if (s.nameAuto) { s.name = ''; s.name = defaultName(s.file, s.type); } loadPreview(s); }},
+        Object.entries(SRC_LABEL).map(([v, l]) => el('option', {value: v, selected: s.type === v}, l)))),
+      el('label', {}, 'Display name', el('input', {type: 'text', value: s.name, maxlength: 80, oninput: e => { s.name = e.target.value; s.nameAuto = false; }})),
+      el('button', {class: 'btn sec small', onclick: () => { staged.splice(i, 1); renderStaged(); }}, 'Remove'),
+      s.error ? el('div', {class: 'err'}, '⚠ ' + s.error) : null),
+    previewPanel(s))));
   $('staged-actions').hidden = staged.length === 0;
+  $('btn-upload').disabled = staged.some(s => s.loading);
 }
 
 async function uploadStaged() {
   const remaining = [];
   for (const s of staged) {
     try {
-      const r = await api('/api/ingest', {method: 'POST', body: form({file: s.file, source_type: s.type, source_name: s.name})});
+      const r = await api('/api/ingest', {method: 'POST', body: form({file: s.file, source_type: s.type, source_name: s.name,
+        column_mapping: s.mapping ? JSON.stringify(s.mapping) : ''})});
       lastIngest[r.source_id] = r;
       toast(`Added ${r.source_name}: ${r.record_count} rows` + (r.already_imported ? ' (this exact file was already added)' : ''));
     } catch (err) { s.error = err.message; remaining.push(s); }
@@ -475,7 +624,8 @@ function renderSources() {
     box.append(el('div', {class: 'src'},
       el('h4', {}, s.name, el('button', {class: 'btn link small', title: 'Remove this file', onclick: () => deleteSource(s)}, 'Remove')),
       el('div', {class: 'meta'}, el('span', {class: 'tag ' + s.type}, SRC_LABEL[s.type] || s.type), `${s.record_count} rows`),
-      info && info.warnings.length ? el('div', {class: 'warnings'}, info.warnings.map(w => el('div', {}, '⚠ ' + w))) : null,
+      info && info.warnings.some(w => !isInfoWarning(w)) ? el('div', {class: 'warnings'}, info.warnings.filter(w => !isInfoWarning(w)).map(w => el('div', {}, '⚠ ' + w))) : null,
+      info && info.warnings.some(isInfoWarning) ? el('div', {class: 'hint', style: 'margin-top:4px'}, info.warnings.filter(isInfoWarning).map(w => el('div', {}, 'ℹ ' + w))) : null,
       info ? el('details', {class: 'cols'}, el('summary', {}, 'How we read this file'), Object.entries(info.columns).map(([f, h]) => el('div', {}, `${f} ← “${h}”`))) : null));
   }
 }
@@ -532,10 +682,20 @@ function setupReconcile() {
   $('btn-clear-staged').addEventListener('click', () => { staged = []; renderStaged(); });
   document.querySelectorAll('[data-preset]').forEach(b => b.addEventListener('click', () => {
     const [a, d, v] = PRESETS[b.dataset.preset]; $('tol-amount').value = a; $('tol-date').value = d; $('tol-vendor').value = v; }));
+  $('engine').addEventListener('change', () => { $('minprob-wrap').hidden = $('engine').value !== 'probabilistic'; });
+  api('/api/engine').then(e => {
+    const opt = $('engine').querySelector('option[value=probabilistic]');
+    if (!e.installed) { opt.disabled = true; $('engine-hint').textContent = 'Not installed. Run: ' + e.install_hint; }
+    else {
+      $('engine-hint').textContent = `Learns from your data (Splink ${e.version || ''}) to catch typos and unusual names the rules miss, and scores direct payments against outstanding balances. Runs last and needs real evidence; ${e.min_records}+ rows per file; adds some seconds.`;
+      $('engine').value = 'probabilistic'; $('minprob-wrap').hidden = false;       // installed: use it by default
+    }
+  }).catch(() => {});
   $('btn-match').addEventListener('click', ev => busy(ev.currentTarget, 'Matching…', async () => {
     try {
       state = await api('/api/match', {method: 'POST', body: form({amount_tolerance: $('tol-amount').value || 0, date_tolerance: $('tol-date').value || 0,
-        vendor_threshold: $('tol-vendor').value || 0, ignore_sign: $('ignore-sign').checked, name: $('run-name').value})});
+        vendor_threshold: $('tol-vendor').value || 0, ignore_sign: $('ignore-sign').checked, name: $('run-name').value,
+        engine: $('engine').value, min_probability: $('min-prob').value || 0.7, totals_tolerance_pct: $('tol-totals').value || 0})});
       renderReconcile(); updateHistoryCount();
       toast(`Match rate ${state.summary.match_rate}% — ${state.summary.open_exceptions} open exception(s). Saved to History.`);
       $('results').scrollIntoView({behavior: 'smooth', block: 'start'});
@@ -545,7 +705,7 @@ function setupReconcile() {
 
 /* ---------- HISTORY PAGE ---------- */
 let historyList = [];
-const histVS = {tab: 'matches', status: 'all', type: 'all', q_matches: '', q_review: ''};
+const histVS = {tab: 'matches', status: 'all', type: 'all', q_matches: '', q_review: '', link: 0, tstatus: 'attention', q_totals: '', tlimit: 100, openRows: {}};
 async function updateHistoryCount() {
   try { historyList = (await api('/api/history')).history; } catch (e) { historyList = []; }
   const c = $('nav-history').querySelector('.count'); if (c) c.textContent = historyList.length || '';
@@ -596,7 +756,7 @@ async function renderHistoryDetail(id) {
       el('a', {class: 'btn', href: `/api/history/${encodeURIComponent(id)}/excel`, download: ''}, '⬇ Download Excel')),
     el('div', {class: 'card'}, el('p', {class: 'muted'}, `Run on ${fmtDate(h.updated_at || h.created_at)}. This is a read-only record of how the reconciliation looked when it was run.`),
       el('dl', {class: 'kv'}, el('dt', {}, 'Files'), el('dd', {}, h.sources.map(s => el('div', {}, el('span', {class: 'tag ' + s.type}, SRC_LABEL[s.type] || s.type), `${s.file_name} · ${s.record_count} rows`))),
-        el('dt', {}, 'Settings'), el('dd', {}, `Amount ±${p.amount_tolerance} · Date ±${p.date_tolerance_days} day(s) · Name similarity ${p.vendor_threshold}` + (p.ignore_sign ? ' · ignoring +/− sign' : ''))),
+        el('dt', {}, 'Settings'), el('dd', {}, `Amount ±${p.amount_tolerance} · Date ±${p.date_tolerance_days} day(s) · Name similarity ${p.vendor_threshold}` + (p.ignore_sign ? ' · ignoring +/− sign' : '') + (p.engine === 'probabilistic' ? ` · probabilistic pass (≥ ${p.min_probability})` : ''))),
       resultsView(h.results, histVS, {readonly: true, onChange: reload})));
 }
 

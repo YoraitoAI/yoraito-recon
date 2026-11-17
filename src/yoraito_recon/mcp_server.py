@@ -49,7 +49,8 @@ def recon_ingest(file_path: str, source_type: str = "gl", source_name: str = "")
 
 @mcp.tool()
 def recon_match(amount_tolerance: float = 0.01, date_tolerance: int = 3, vendor_threshold: float = 0.8,
-                ignore_sign: bool = False) -> str:
+                ignore_sign: bool = False, engine: str = "rules", min_probability: float = 0.7,
+                totals_tolerance_pct: float = 0.1) -> str:
     """Run the matching engine across ALL ingested sources (2-way, 3-way, N-way).
 
     Replaces previous match results. Exceptions already resolved/dismissed keep their state
@@ -60,13 +61,17 @@ def recon_match(amount_tolerance: float = 0.01, date_tolerance: int = 3, vendor_
         date_tolerance: Max days apart to treat dates as equal
         vendor_threshold: Minimum vendor-name similarity (0-1) for fuzzy matches
         ignore_sign: Compare absolute amounts (a ledger credit can match a bank debit)
+        engine: "rules" (default) or "probabilistic" (adds a Splink pass; needs the optional dependency)
+        min_probability: Match probability required by the probabilistic pass (0-1)
+        totals_tolerance_pct: Totals that differ by less than this percent are "close", not a mismatch
 
     Returns:
         JSON summary: sources, match groups, match rate, unmatched counts, exceptions.
     """
     try:
         with ReconStore() as store:
-            r = workflow.run_reconciliation(store, amount_tolerance, date_tolerance, vendor_threshold, ignore_sign)
+            r = workflow.run_reconciliation(store, amount_tolerance, date_tolerance, vendor_threshold, ignore_sign,
+                                            "", engine, min_probability, totals_tolerance_pct)
     except workflow.ReconError as e:
         return _error(e)
     return _json({
@@ -75,7 +80,55 @@ def recon_match(amount_tolerance: float = 0.01, date_tolerance: int = 3, vendor_
         "unmatched_per_source": {sid: len(v) for sid, v in r["unmatched"].items()},
         "match_types": {t: sum(1 for g in r["match_groups"] if g["type"] == t)
                         for t in sorted({g["type"] for g in r["match_groups"]})},
+        "totals": [{"title": l["title"], "summary": l["summary"]} for l in r["totals"]],
     })
+
+
+@mcp.tool()
+def recon_find_duplicates(min_probability: float = 0.85) -> str:
+    """Find items that look like the same transaction entered twice within one source (no AI needed).
+
+    Args:
+        min_probability: Minimum duplicate probability (0-1)
+
+    Returns:
+        JSON: possible duplicate pairs with probability and the method used (splink or rule).
+    """
+    try:
+        with ReconStore() as store:
+            return _json(workflow.find_duplicates(store, min_probability))
+    except workflow.ReconError as e:
+        return _error(e)
+
+
+@mcp.tool()
+def recon_totals(status: str = "attention", limit: int = 50) -> str:
+    """Aggregate reconciliation: compare TOTALS instead of single transactions.
+
+    Finds links automatically: items grouped by a shared reference (e.g. payments per booking vs the booking value) and a
+    payment processor's items grouped by settlement date vs the bank credits. Use this when one-to-one matching looks poor
+    because the data is made of batches or instalments.
+
+    Args:
+        status: "attention" (default: differences and missing items), "all", "balanced", "a_higher", "b_higher", "only_a" or "only_b"
+        limit: Maximum rows per link
+
+    Returns:
+        JSON list of links: title, note, summary counts and totals, and the matching rows (key, per-side count/total, difference, status).
+    """
+    try:
+        with ReconStore() as store:
+            links = workflow.get_results(store)["totals"]
+    except workflow.ReconError as e:
+        return _error(e)
+    wanted = {"attention": {"a_higher", "b_higher", "only_a"}}.get(status, None if status == "all" else {status})
+    out = []
+    for l in links:
+        rows = [{k: v for k, v in r.items() if k not in ("a_items", "b_items")} for r in l["rows"]
+                if wanted is None or r["status"] in wanted]
+        out.append({"title": l["title"], "note": l["note"], "summary": l["summary"], "rows": rows[:max(1, limit)],
+                    "rows_total": len(rows)})
+    return _json(out)
 
 
 @mcp.tool()
@@ -138,7 +191,8 @@ def recon_summary() -> str:
     """
     with ReconStore() as store:
         r = workflow.get_results(store)
-    return _json({**r["summary"], "source_count": r["summary"]["sources"], "sources": r["sources"]})
+    return _json({**r["summary"], "source_count": r["summary"]["sources"], "sources": r["sources"],
+                  "totals": [{"title": l["title"], "summary": l["summary"]} for l in r["totals"]]})
 
 
 @mcp.tool()

@@ -8,7 +8,7 @@ One folder per match type. Each was run through the engine with the **default se
 
 1. On the **Reconcile** page, click **Remove** on any files already added (or just start with an empty list).
    Past runs stay in **History**.
-2. Drop the scenario's `gl.csv` and `bank.csv` onto the upload area (for `6-three-way` also `subledger.csv`).
+2. Drop the scenario's `gl.csv` and `bank.csv` onto the upload area (for `6-three-way` also `subledger.csv`; `8-razorpay-three-way` has `bookings.csv`, `razorpay.csv`, `bank.csv`).
    The type (General Ledger / Bank Statement / Subledger) is guessed from the file name — check it.
 3. Click **Upload files**, then **Run matching**.
 4. Compare the stat tiles and the **Matched** / **Needs review** tabs with the table below.
@@ -23,6 +23,7 @@ One folder per match type. Each was run through the engine with the **default se
 | `5-many-to-many` | **Combination** — several items = several items | 1 combination group, 4 of 4 matched, 0 exceptions. GL 300 + 700 equals bank 400 + 600 (same vendor, dates 1 day apart). |
 | `6-three-way` | **N-way (3 sources)** | 4 exact groups, 10 of 11 matched (90.9%), 1 exception. `INV-6001` and `INV-6002` are 3-member groups (GL+Bank+Subledger); `INV-6003` is GL+Bank only; `INV-6004` is GL+Subledger only; subledger-only `INV-6009` is the exception. |
 | `7-opposite-signs` | **Sign handling** | By default 0 matched (GL payments are negative, bank debits positive) and 6 exceptions. Tick **Ignore the +/− sign** and re-run: 3 exact groups, 100%. |
+| `8-razorpay-three-way` | **Messy files + totals** | Bookings + Razorpay payments + a bank statement with a preamble. See its [README](8-razorpay-three-way/README.md): the *Totals* tab is the reconciliation (7 deals balanced, 1 outstanding, 1 overpaid, 3 settlement batches balanced, 1 near miss). |
 
 ## Things to try after a run
 
