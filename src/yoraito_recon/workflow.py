@@ -169,21 +169,24 @@ def run_reconciliation(store: ReconStore,
             notes.append(f"{n:,} '{s['name']}' row(s) of {direction} were not compared: none of the other files contain any.")
 
     # compare totals (batches, instalments, direct payments) first: what a total explains is not an exception
-    from .totals import compute_totals, covered_ids
+    from .checks import run_checks
+    from .totals import compute_totals, legs_by_txn
+    checks = run_checks(sources, rows_by_source)
     try:
         totals = compute_totals(sources, [t for rows in rows_by_source for t in rows], amount_tolerance,
                                 date_tolerance_days, ignore_sign, totals_tolerance_pct)
     except Exception as e:                     # totals are an extra view: never fail the reconciliation because of them
         totals = []
         notes.append(f"Totals could not be computed ({type(e).__name__}: {e}).")
-    covered = covered_ids(totals)
+    legs = legs_by_txn(totals)
 
     all_txns = [_to_transactions([t for t in rows if not _is_out_of_scope(t, scope)]) for rows in rows_by_source]
     groups, unmatched = run_matching_nway(all_txns, amount_tolerance, date_tolerance_days, vendor_threshold,
                                           ignore_sign, engine, min_probability, notes)
     exceptions = generate_exceptions_nway(all_txns, unmatched, groups, amount_tolerance,
                                           date_tolerance_days, vendor_threshold, ignore_sign)
-    exceptions = [e for e in exceptions if e.transaction_id not in covered]   # a totals row already carries these
+    # only what has NO counterpart anywhere is an exception: an item inside a deal, a batch or a direct payment has one
+    exceptions = [e for e in exceptions if e.transaction_id not in legs]
     for exc in exceptions:  # show source names, not internal ids, in the explanation
         for s in sources:
             exc.reason = exc.reason.replace(s["id"], f"'{s['name']}'")
@@ -214,7 +217,7 @@ def run_reconciliation(store: ReconStore,
     store.save_exceptions(exceptions)
     store.save_run(run_id=run_id, ran_at=now, params=params,
                    summary={"signature": signature, "notes": notes, "keys": discovery["keys"], "scope": scope,
-                            "totals": totals})
+                            "totals": totals, "checks": checks})
     results = get_results(store)
     _record_history(store, run_id, now, params, signature, sources, results, (name or "").strip())
     return results
@@ -421,15 +424,47 @@ def get_results(store: ReconStore) -> dict:
             p = last_run["params"] or {}
             totals = compute_totals(sources, txns, p.get("amount_tolerance", 0.01), p.get("date_tolerance_days", 3),
                                     bool(p.get("ignore_sign")), p.get("totals_tolerance_pct", 0.1))
-        attention = sum(1 for l in totals for r in l["rows"] if r["status"] in ATTENTION)
-        covered = covered_ids(totals)
+        from .totals import difference_kind, difference_rows, legs_by_txn
+        legs = legs_by_txn(totals)
+        in_scope = [t for t in txns if t["id"] not in oos_ids]
+        has_counterpart = [t for t in in_scope if t["id"] in matched_ids or t["id"] in legs]
+        # fully reconciled: matched, or at least one link balances (a payment in a matched settlement batch is accounted for
+        # even when its deal is still part-paid - that difference belongs to the booking)
+        fully = [t for t in in_scope if t["id"] in matched_ids or any(x["ok"] for x in legs.get(t["id"], []))]
+        # 'To review' must list EVERY item with no counterpart. A run saved by an older version may have dropped some from
+        # its exceptions; add them back so the count and the sheet always agree.
+        no_cp_ids = {t["id"] for t in in_scope} - {t["id"] for t in has_counterpart}
+        listed = {e["transaction"]["id"] for e in exception_views}
+        for t in in_scope:
+            if t["id"] in no_cp_ids and t["id"] not in listed:
+                exception_views.append({
+                    "id": f"auto_{t['id']}", "type": "unmatched", "status": "open",
+                    "reason": "No counterpart in any file: no shared ID, settlement batch or name links it to anything.",
+                    "confidence": 0.0, "resolution": None, "resolved_by": None, "resolved_at": None, "ai_explanation": None,
+                    "transaction": view(t["id"]), "suggested": []})
+        summary["exceptions"] = len(exception_views)
+        summary["open_exceptions"] = sum(1 for e in exception_views if e["status"] == "open")
+        diff_rows = list(difference_rows(totals, no_cp_ids))
+        differences = len(diff_rows)
+        by_kind: dict[str, int] = {}
+        for l_, r_ in diff_rows:
+            k_ = difference_kind(l_, r_)
+            by_kind[k_] = by_kind.get(k_, 0) + 1
+        summary["differences_by_kind"] = by_kind
         summary["out_of_scope"] = len(oos_ids)
-        summary["covered_by_totals"] = sum(1 for t in txns if t["id"] in covered and t["id"] not in matched_ids
-                                           and t["id"] not in oos_ids)
-        summary["totals_attention"] = attention
-        summary["to_review"] = summary["open_exceptions"] + attention
+        summary["with_counterpart"] = len(has_counterpart)
+        summary["fully_reconciled"] = len(fully)
+        summary["no_counterpart"] = len(in_scope) - len(has_counterpart)
+        summary["differences"] = differences
+        summary["reconciled_rate"] = round(len(has_counterpart) / len(in_scope) * 100, 1) if in_scope else 0.0
+        summary["covered_by_totals"] = len(has_counterpart) - len([t for t in in_scope if t["id"] in matched_ids])
+        summary["totals_attention"] = differences
+        summary["to_review"] = summary["open_exceptions"]
+        summary["checks"] = run_summary.get("checks") or []
     else:
-        summary.update({"out_of_scope": 0, "covered_by_totals": 0, "totals_attention": 0, "to_review": 0})
+        summary.update({"out_of_scope": 0, "covered_by_totals": 0, "totals_attention": 0, "to_review": 0, "with_counterpart": 0,
+                        "fully_reconciled": 0, "no_counterpart": 0, "differences": 0, "reconciled_rate": 0.0, "checks": [],
+                        "differences_by_kind": {}})
     return {
         "sources": [{"id": s["id"], "name": s["name"], "type": s["type"],
                      "record_count": s["record_count"], "imported_at": s["imported_at"]} for s in sources],

@@ -123,6 +123,26 @@ Links appear only when the data supports them (some IDs must carry several items
 are unaffected.
 [samples/scenarios/8-razorpay-three-way](samples/scenarios/8-razorpay-three-way/README.md) walks through bookings + Razorpay + bank.
 
+## How the engine decides a match (evidence rules)
+
+Every item ends in one of three places: **matched** (one-to-one, or part of a composite: the instalments of a deal, a
+settlement batch, a balance paid in chunks), **matched but its group differs** (outstanding or overpaid deal, short
+settlement - listed on *Differences*), or **no counterpart anywhere** (the only thing on *To review*).
+
+- **An ID, a settlement batch or a name must support every many-to-one match.** Amounts adding up alone are not evidence:
+  with many round amounts, almost any number can be built from some combination.
+- **Automatic coincidence check.** Each run repeats the amount-only partial search with the other files' dates scrambled by
+  weeks. If chance alone produces a comparable number of "matches", the amount-only matches are dropped and a note says why.
+  (On one real bookings/Razorpay/bank set: 102 amount-only matches, about 95 with scrambled dates, so all were dropped;
+  ID-supported matches vanished when dates were scrambled, so they are real.)
+- **Net or gross.** A booking is compared with the processor's payments on whichever basis agrees: net (after fees) or gross
+  (what the customer paid). The basis is shown per row.
+- **Direct payments by name.** What a booking still owes after the processor is matched to unexplained bank credits whose
+  name supports it: one credit (scored by Splink), several credits adding up to it (chunks), or a part payment. Names are
+  compared with RapidFuzz (spelling variants count) and weighted by how rare each word is.
+- **Hints, not matches** for "same customer name under a different ID" and "credit from the settlement payer outside this file's period".
+- **Input checks.** A running-balance tie-out for bank statements and a duplicate-row check for every file appear on the Summary.
+
 ## Probabilistic matching (Splink)
 
 Splink is used in two places: (1) an optional **last pass** of transaction matching (below), and (2) the **Totals** step that pairs outstanding balances with

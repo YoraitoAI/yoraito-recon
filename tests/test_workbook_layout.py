@@ -108,26 +108,27 @@ def test_transactions_covered_by_totals_are_not_exceptions(tmp_path):
     assert results["summary"]["covered_by_totals"] > 15
     razorpay = list(wb["Razorpay"].iter_rows(values_only=True))[1:]
     statuses = {r[5] for r in razorpay}
-    assert "Explained by totals" in statuses and "In a total with a difference" in statuses and "To review" not in statuses
-    assert {r[6] for r in razorpay if r[5] == "Explained by totals"} <= {"2026-06-15", "2026-06-16", "2026-06-17 + 2026-06-22",
-                                                                          "402000000001", "402000000002", "402000000006",
-                                                                          "402000000007", "402000000008", "402000000009", "402000000010"}
+    assert "Matched - partial" in statuses and "No counterpart" not in statuses     # every payment is in a deal and a batch
+    assert results["summary"]["no_counterpart"] == 0 and results["summary"]["reconciled_rate"] == 100.0
 
 
 # -- the workbook ------------------------------------------------------------------------
 
 def test_workbook_sheets_and_the_to_review_list(tmp_path):
     results, wb = run(tmp_path)
-    assert wb.sheetnames == ["Summary", "To review", "Full matches", "Partial matches", "Totals - by ID", "Totals - batches",
+    assert wb.sheetnames == ["Summary", "To review", "Differences", "Full matches", "Partial matches", "Totals - by ID", "Totals - batches",
                              "Totals - direct pay", "Bookings", "Razorpay", "Bank"]
     summary = {r[0]: r[1] for r in wb["Summary"].iter_rows(values_only=True) if r[0]}
-    assert summary["Status"].startswith("REVIEW NEEDED - 5 item(s)")        # 4 deals (outstanding, overpaid, unpaid, not in bookings) + 1 short settlement
-    assert "Totals tolerance (%)" in summary and summary["Out of scope"].startswith("3 transaction")
+    # every item has a counterpart; what is left are differences: an overpaid deal, a payment for an unknown deal, a short settlement
+    assert summary["Status"].startswith("RECONCILED WITH DIFFERENCES")
+    assert "Totals tolerance (%)" in summary and summary["Transactions compared"].startswith("30 (plus 3 out of scope)")
     assert any("balanced" in str(v) for k, v in summary.items() if "by reference" in str(k))
-    review = list(wb["To review"].iter_rows(values_only=True))
-    assert review[0][:3] == ("Kind", "File / comparison", "Reference / key") and {r[0] for r in review[1:]} == {"Total"}
-    assert len(review) - 1 == 5 and sorted(r[6] for r in review[1:]) == sorted(
-        ["Bookings higher", "Only in Bookings", "Only in Razorpay", "Razorpay higher", "Razorpay higher"])
+    assert any(str(k).endswith("running balance") or "duplicate rows" in str(k) for k in summary)          # input checks
+    assert len(list(wb["To review"].iter_rows(values_only=True))) == 1                                     # header only
+    diffs = list(wb["Differences"].iter_rows(values_only=True))[1:]
+    meanings = sorted(r[8] for r in diffs)
+    assert len(diffs) == 3 and any(m.startswith("Paid 3,700.00 more") for m in meanings)
+    assert any(m.startswith("The bank credit is 500.00 short") for m in meanings) and any("not in Bookings" in m for m in meanings)
 
 
 def test_summary_control_totals_split_money_in_and_out(tmp_path):
@@ -135,7 +136,7 @@ def test_summary_control_totals_split_money_in_and_out(tmp_path):
     rows = list(wb["Summary"].iter_rows(values_only=True))
     head = next(i for i, r in enumerate(rows) if r[0] == "File" and r[4] == "Money in #")
     bank = next(r for r in rows[head + 1:] if r[0] == "Bank")
-    assert bank[4] == 6 and bank[6] == 3 and bank[5] > 0 > bank[7] and bank[10] == 3     # 6 credits, 3 withdrawals, 3 out of scope
+    assert bank[4] == 6 and bank[6] == 3 and bank[5] > 0 > bank[7] and bank[11] == 3     # 6 credits, 3 withdrawals, 3 out of scope
 
 
 def test_partial_and_full_matches_are_on_separate_sheets(tmp_path):
@@ -152,7 +153,7 @@ def test_partial_and_full_matches_are_on_separate_sheets(tmp_path):
     full = list(wb["Full matches"].iter_rows(values_only=True))
     partial = list(wb["Partial matches"].iter_rows(values_only=True))
     assert {r[1] for r in full[1:]} == {"Exact"} and {r[0] for r in full[1:]} == {"F001"}
-    assert partial[0][:6] == ("Group", "Kind", "Confidence", "Check?", "Support", "Role")
+    assert partial[0][:6] == ("Group", "Kind", "Result", "Confidence", "Evidence", "Role")
     body = partial[1:]
     assert {r[1] for r in body} == {"One-to-many"} and {r[0] for r in body} <= {"P001", "P002"}
     wholes = [r for r in body if r[5] == "Whole"]

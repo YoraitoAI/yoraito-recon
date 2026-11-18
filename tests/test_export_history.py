@@ -33,11 +33,11 @@ def test_workbook_has_the_expected_sheets_and_content(store):
     workflow.run_reconciliation(store, name="October rec")
     _, data = workflow.build_excel(store)
     wb = load_workbook(io.BytesIO(data))
-    assert wb.sheetnames == ["Summary", "To review", "Full matches", "Partial matches", "GL", "Bank"]
+    assert wb.sheetnames == ["Summary", "To review", "Differences", "Full matches", "Partial matches", "GL", "Bank"]
 
     summary = {r[0]: r[1] for r in sheet_rows(data, "Summary") if r[0]}
-    assert summary["October rec"] is None and summary["Transactions compared"] == "6"
-    assert summary["Full matches"].startswith("2 group(s), 4 transaction(s)")
+    assert summary["October rec"] is None and summary["Transactions compared"].startswith("6 ")
+    assert summary["Full matches"].startswith("2 group(s)") and summary["No counterpart anywhere"].startswith("2 ")
     assert summary["Status"].startswith("REVIEW NEEDED - 2 item(s)")
     assert summary["Sign handling"] == "Signs must agree"
 
@@ -47,10 +47,10 @@ def test_workbook_has_the_expected_sheets_and_content(store):
     assert all((r[9] or 0) == 0 for r in matches[1:])      # no difference across sources in a matched group
 
     exceptions = sheet_rows(data, "To review")
-    assert len(exceptions) == 3 and {r[6] for r in exceptions[1:]} == {"No counterpart"} and {r[0] for r in exceptions[1:]} == {"Transaction"}
+    assert len(exceptions) == 3 and {r[0] for r in exceptions[1:]} == {"GL", "Bank"} and {r[9] for r in exceptions[1:]} == {"Open"}
 
     gl = sheet_rows(data, "GL")
-    assert gl[0][5] == "Status" and {r[5] for r in gl[1:]} == {"Matched - full", "To review"}
+    assert gl[0][5] == "Status" and {r[5] for r in gl[1:]} == {"Matched - full", "No counterpart"}
 
 
 def test_workbook_reflects_resolved_exceptions_and_status(store):
@@ -81,7 +81,7 @@ def test_workbook_survives_hostile_text(tmp_path):
     }
     data = build_workbook(results, name="x" * 300)
     wb = load_workbook(io.BytesIO(data))
-    assert len(set(wb.sheetnames)) == len(wb.sheetnames) == 6 and all(len(n) <= 31 for n in wb.sheetnames)
+    assert len(set(wb.sheetnames)) == len(wb.sheetnames) == 7 and all(len(n) <= 31 for n in wb.sheetnames)
     cell = wb["Full matches"]["F2"]
     assert cell.value == "=1+1" and cell.data_type == "s"         # text, not a formula
     assert wb["Full matches"]["G2"].data_type == "s"
@@ -106,7 +106,7 @@ def test_three_way_workbook_has_a_sheet_per_source(tmp_path, gl_file, bank_file)
         workflow.ingest_file(s, sub, "subledger", "Sub")
         workflow.run_reconciliation(s)
         _, data = workflow.build_excel(s)
-    assert load_workbook(io.BytesIO(data)).sheetnames == ["Summary", "To review", "Full matches", "Partial matches", "GL", "Bank", "Sub"]
+    assert load_workbook(io.BytesIO(data)).sheetnames == ["Summary", "To review", "Differences", "Full matches", "Partial matches", "GL", "Bank", "Sub"]
     three = [r for r in sheet_rows(data, "Full matches")[1:] if r[0] == "F001"]
     assert len(three) == 3
 
@@ -145,7 +145,7 @@ def test_history_snapshot_is_independent_of_later_changes(store):
     entry = workflow.get_history_entry(store, hid)
     assert entry["snapshot"]["summary"]["total_transactions"] == 6
     _, data = workflow.build_excel(store, hid)             # the Excel can be re-downloaded after the data is gone
-    assert load_workbook(io.BytesIO(data)).sheetnames[:3] == ["Summary", "To review", "Full matches"]
+    assert load_workbook(io.BytesIO(data)).sheetnames[:3] == ["Summary", "To review", "Differences"]
     store.reset_all()                                      # default also clears history
     assert workflow.list_history(store) == []
 
@@ -202,7 +202,7 @@ def test_web_excel_download_and_history_flow():
     x = client.get("/api/export/excel")
     assert x.status_code == 200 and "spreadsheetml" in x.headers["content-type"]
     assert "attachment" in x.headers["content-disposition"] and ".xlsx" in x.headers["content-disposition"]
-    assert load_workbook(io.BytesIO(x.content)).sheetnames[:3] == ["Summary", "To review", "Full matches"]
+    assert load_workbook(io.BytesIO(x.content)).sheetnames[:3] == ["Summary", "To review", "Differences"]
 
     [h] = client.get("/api/history").json()["history"]
     assert h["name"] == "Web run" and h["params"]["date_tolerance_days"] == 5
@@ -248,7 +248,7 @@ def test_cli_excel_history_and_ignore_sign(capsys, gl_file, bank_file, tmp_path)
     assert main(["match", "--ignore-sign", "--name", "CLI run", "--db", db]) == 0
     out_file = tmp_path / "rec.xlsx"
     assert main(["excel", "--out", str(out_file), "--db", db]) == 0
-    assert load_workbook(out_file).sheetnames[:3] == ["Summary", "To review", "Full matches"]
+    assert load_workbook(out_file).sheetnames[:3] == ["Summary", "To review", "Differences"]
     capsys.readouterr()
     assert main(["history", "--db", db]) == 0
     out = capsys.readouterr().out

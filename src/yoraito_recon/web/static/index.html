@@ -315,23 +315,29 @@ function resultsView(data, vs, opts) {
   const open = s.open_exceptions, closed = s.exceptions - open;
 
   // status banner: driven by everything that still needs a human (transactions nothing explains + totals that differ)
-  const review = s.to_review != null ? s.to_review : open;
-  if (review === 0) root.append(el('div', {class: 'banner ok'}, el('b', {}, 'Reconciled ✓ '),
-    s.unmatched_transactions ? `${closed} unmatched item(s) were resolved or dismissed.` : 'Every transaction was matched.'));
-  else root.append(el('div', {class: 'banner warn'}, el('b', {}, `${review.toLocaleString()} item${review === 1 ? '' : 's'} to check. `),
-    [open ? `${open.toLocaleString()} transaction(s) in “Needs review”` : null, s.totals_attention ? `${s.totals_attention.toLocaleString()} total(s) that differ in “Totals”` : null].filter(Boolean).join(' · ') + '.',
-    s.covered_by_totals ? ` ${s.covered_by_totals.toLocaleString()} transaction(s) are already explained by totals.` : ''));
+  // status banner: "to review" = items with NO counterpart anywhere; differences are matched groups whose totals differ
+  const review = s.to_review != null ? s.to_review : open, diffs = s.differences || 0;
+  if (review === 0 && diffs === 0) root.append(el('div', {class: 'banner ok'}, el('b', {}, 'Reconciled ✓ '),
+    closed ? `${closed} item(s) were resolved or dismissed.` : 'Every transaction has a counterpart and every total agrees.'));
+  else root.append(el('div', {class: 'banner warn'},
+    review ? el('b', {}, `${review.toLocaleString()} item${review === 1 ? '' : 's'} with no counterpart anywhere`) : el('b', {}, 'Every item has a counterpart'),
+    review ? ' — listed in “Needs review”. ' : '. ',
+    diffs ? `${diffs.toLocaleString()} matched group(s) have a difference (outstanding, overpaid or short) — see “Totals”.` : ''));
 
   for (const n of (s.notes || [])) root.append(el('div', {class: 'banner info'}, 'ℹ ' + n));
+  for (const c of (s.checks || [])) root.append(el('div', {class: 'banner ' + (c.status === 'ok' ? 'ok' : 'warn')}, (c.status === 'ok' ? '✓ ' : '⚠ ') + c.check + ': ' + c.detail));
   if (s.low_confidence_groups) root.append(el('div', {class: 'banner warn'}, `⚠ ${s.low_confidence_groups} match(es) are LOW confidence (50%): the amounts and dates fit, but no shared ID or name supports them. Check them in the Matched tab before trusting them.`));
-  if ((data.totals || []).length) root.append(el('div', {class: 'banner info'}, `ℹ ${data.totals.length} aggregate comparison(s) found by TOTALS (batches, instalments) — open the Totals tab; they are not counted in the match rate above.`));
 
-  // stats
+  // stats: what has a counterpart (matched one-to-one, in a composite or explained by a total) vs what has none
   const tile = (v, l, extra) => el('div', {class: 'stat'}, el('b', {}, v), el('span', {}, l), extra);
+  const rate = s.reconciled_rate != null ? s.reconciled_rate : s.match_rate;
   root.append(el('div', {class: 'stats'},
-    tile(s.total_transactions, 'Transactions'), tile(s.matched_transactions, 'Matched'), tile(s.unmatched_transactions, 'Unmatched'),
-    tile(s.match_groups, 'Match groups'), tile(open, 'Open exceptions'),
-    tile(s.match_rate + '%', 'Match rate', el('div', {class: 'bar'}, el('i', {style: `width:${Math.min(100, s.match_rate)}%`})))));
+    tile(s.total_transactions.toLocaleString(), 'Transactions compared'),
+    tile((s.with_counterpart != null ? s.with_counterpart : s.matched_transactions).toLocaleString(), 'Have a counterpart'),
+    tile((s.fully_reconciled != null ? s.fully_reconciled : s.matched_transactions).toLocaleString(), 'Fully reconciled'),
+    tile(diffs.toLocaleString(), 'Groups with a difference'),
+    tile((s.no_counterpart != null ? s.no_counterpart : open).toLocaleString(), 'No counterpart'),
+    tile(rate + '%', 'Reconciled', el('div', {class: 'bar'}, el('i', {style: `width:${Math.min(100, rate)}%`})))));
 
   // tabs
   const tabs = [['matches', 'Matched', null], ['review', 'Needs review', open || null]];

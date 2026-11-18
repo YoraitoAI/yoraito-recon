@@ -40,11 +40,14 @@ def test_reference_link_payments_per_deal_against_booking_value(results):
     l = link(results, "reference")
     assert (l["a_source"], l["b_source"]) == ("Bookings", "Razorpay")
     s = l["summary"]
-    assert (s["balanced"], s["a_higher"], s["b_higher"], s["only_a"], s["only_b"], s["rows"]) == (7, 1, 1, 1, 1, 11)
+    assert (s["balanced"], s["a_higher"], s["b_higher"], s["only_a"], s["only_b"], s["rows"]) == (9, 0, 1, 0, 1, 11)
     rows = by_key(l)
-    assert rows["402000000003"]["status"] == "a_higher" and rows["402000000003"]["difference"] == 100000.0   # outstanding
-    assert rows["402000000004"]["status"] == "b_higher" and rows["402000000004"]["difference"] == -5000.0   # overpaid
-    assert rows["402000000005"]["status"] == "only_a" and rows["402000000099"]["status"] == "only_b"
+    # 150,000 booked = 50,000 via Razorpay + 100,000 paid directly into the bank (found by name)
+    assert rows["402000000003"]["status"] == "balanced" and rows["402000000003"]["direct_paid"] == 100000.0
+    assert rows["402000000005"]["status"] == "balanced" and rows["402000000005"]["direct_paid"] == 90000.0   # paid only directly
+    # 60,000 booked, 63,700 net (65,000 gross) received: compared on the basis that agrees best
+    assert rows["402000000004"]["status"] == "b_higher" and rows["402000000004"]["difference"] == -3700.0
+    assert rows["402000000004"]["basis"] == "net" and rows["402000000099"]["status"] == "only_b"
     assert rows["402000000006"]["status"] == "balanced" and rows["402000000006"]["b_count"] == 3             # 3 instalments
     assert "gross" in l["note"]                                                                              # fees excluded
 
@@ -160,7 +163,7 @@ def test_batch_column_is_found_from_the_data_not_from_its_name(tmp_path):
             info = workflow.ingest_file(store, work / name, kind, label)
         res = workflow.run_reconciliation(store)
     kinds = {l["kind"]: l for l in res["totals"]}
-    assert kinds["reference"]["summary"]["balanced"] == 7 and kinds["reference"]["summary"]["rows"] == 11
+    assert kinds["reference"]["summary"]["balanced"] == 9 and kinds["reference"]["summary"]["rows"] == 11
     s = kinds["settlement"]
     assert s["summary"]["balanced"] == 3 and s["group_column"] == "Paid Out On"            # found, whatever it is called
     assert any("Linked" in n and "Order Ref" in n for n in res["summary"]["notes"])        # and the link is reported
@@ -209,7 +212,7 @@ def test_mcp_exposes_totals(tmp_path):
     matched = call("recon_match")
     assert [t["summary"]["rows"] for t in matched["totals"]] == [11, 4, 2]
     attention = call("recon_totals")
-    assert [t["rows_total"] for t in attention] == [3, 1, 0]                  # 3 deals to chase, 1 short settlement
+    assert [t["rows_total"] for t in attention] == [1, 1, 0]                  # 1 overpaid deal, 1 short settlement
     assert all("a_items" not in r for t in attention for r in t["rows"])
     assert call("recon_totals", {"status": "balanced", "limit": 2})[0]["rows"].__len__() == 2
     assert call("recon_summary")["totals"][0]["title"].endswith("by reference")
