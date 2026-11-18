@@ -11,3 +11,4 @@ build/
 *.duckdb
 .env
 .local-data/
+reconciliation_*.xlsx

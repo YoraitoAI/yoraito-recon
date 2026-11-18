@@ -91,9 +91,14 @@ class ReconStore:
                 account_code VARCHAR DEFAULT '',
                 account_name VARCHAR DEFAULT '',
                 currency VARCHAR DEFAULT 'USD',
-                raw_data JSON
+                raw_data JSON,
+                settlement_date VARCHAR DEFAULT '',
+                gross_amount DOUBLE
             )
         """)
+        # databases created before these columns existed
+        self.conn.execute("ALTER TABLE transactions ADD COLUMN IF NOT EXISTS settlement_date VARCHAR DEFAULT ''")
+        self.conn.execute("ALTER TABLE transactions ADD COLUMN IF NOT EXISTS gross_amount DOUBLE")
         self.conn.execute("""
             CREATE TABLE IF NOT EXISTS match_groups (
                 id VARCHAR PRIMARY KEY,
@@ -166,6 +171,17 @@ class ReconStore:
 
     # -- writes ------------------------------------------------------------
 
+    def _insert_rows(self, table: str, columns: list[str], rows: list[list], chunk: int = 300) -> None:
+        """Bulk ``INSERT OR REPLACE`` using multi-row VALUES (DuckDB's executemany is orders of magnitude slower)."""
+        if not rows:
+            return
+        placeholder = "(" + ", ".join("?" * len(columns)) + ")"
+        for i in range(0, len(rows), chunk):
+            part = rows[i:i + chunk]
+            self.conn.execute(
+                f"INSERT OR REPLACE INTO {table} ({', '.join(columns)}) VALUES " + ", ".join([placeholder] * len(part)),
+                [v for row in part for v in row])
+
     def save_source(self, source: Source):
         imported_at = source.imported_at if source.imported_at else None
         self.conn.execute(
@@ -179,15 +195,14 @@ class ReconStore:
             return
         rows = [
             [t.id, t.source_id, t.date, t.amount, t.reference, t.vendor, t.description,
-             t.account_code, t.account_name, t.currency, json.dumps(t.raw_data, default=str)]
+             t.account_code, t.account_name, t.currency, json.dumps(t.raw_data, default=str),
+             t.settlement_date, t.gross_amount]
             for t in transactions
         ]
-        self._in_transaction(lambda: self.conn.executemany(
-            "INSERT OR REPLACE INTO transactions "
-            "(id, source_id, date, amount, reference, vendor, description, account_code, account_name, currency, raw_data) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rows,
-        ))
+        self._in_transaction(lambda: self._insert_rows(
+            "transactions",
+            ["id", "source_id", "date", "amount", "reference", "vendor", "description", "account_code", "account_name",
+             "currency", "raw_data", "settlement_date", "gross_amount"], rows))
 
     def save_match_groups(self, groups: list[MatchGroup]):
         if not groups:
@@ -200,17 +215,9 @@ class ReconStore:
         member_rows = [[g.id, m.transaction_id, m.source_id] for g in groups for m in g.members]
 
         def _write():
-            self.conn.executemany(
-                "INSERT OR REPLACE INTO match_groups (id, match_type, confidence, match_criteria, status, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                group_rows,
-            )
-            if member_rows:
-                self.conn.executemany(
-                    "INSERT OR REPLACE INTO match_group_members (match_group_id, transaction_id, source_id) "
-                    "VALUES (?, ?, ?)",
-                    member_rows,
-                )
+            self._insert_rows("match_groups", ["id", "match_type", "confidence", "match_criteria", "status", "created_at"],
+                              group_rows)
+            self._insert_rows("match_group_members", ["match_group_id", "transaction_id", "source_id"], member_rows)
 
         self._in_transaction(_write)
 
@@ -223,13 +230,10 @@ class ReconStore:
              e.resolution, e.ai_explanation]
             for e in exceptions
         ]
-        self._in_transaction(lambda: self.conn.executemany(
-            "INSERT OR REPLACE INTO exceptions "
-            "(id, transaction_id, source_id, type, suggested_matches, confidence, reason, status, "
-            "resolved_by, resolved_at, resolution, ai_explanation) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rows,
-        ))
+        self._in_transaction(lambda: self._insert_rows(
+            "exceptions",
+            ["id", "transaction_id", "source_id", "type", "suggested_matches", "confidence", "reason", "status",
+             "resolved_by", "resolved_at", "resolution", "ai_explanation"], rows))
 
     def save_run(self, run_id: str, ran_at: str, params: dict, summary: dict):
         self.conn.execute(

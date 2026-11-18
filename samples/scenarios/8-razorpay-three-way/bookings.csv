@@ -1,0 +1,11 @@
+data_entry_date,deal_id,deal_name,booking_date,booking_value,trip_start_date,destination
+06/11/2027,910000000001,Nora Fernandes - Japan,08-Jun-27,100000,07/18/2027,japan
+06/11/2027,910000000002,Dev Malhotra - Italy,08-Jun-27,80000,07/18/2027,italy
+06/12/2027,910000000003,Ira Chatterjee - Kenya,09-Jun-27,150000,07/19/2027,kenya
+06/12/2027,910000000004,Kabir Sethi - Spain,09-Jun-27,60000,07/19/2027,spain
+06/13/2027,910000000005,Tara Bhat - Iceland,10-Jun-27,90000,07/20/2027,iceland
+06/13/2027,910000000006,Rohan Dutta - Greece,10-Jun-27,120000,07/20/2027,greece
+06/14/2027,910000000007,Mira Kulkarni - Portugal,11-Jun-27,70000,07/21/2027,portugal
+06/14/2027,910000000008,Arnav Ghosh - Norway,11-Jun-27,55000,07/21/2027,norway
+06/15/2027,910000000009,Sana Qureshi - Egypt,12-Jun-27,200000,07/22/2027,egypt
+06/15/2027,910000000010,Veda Pillai - Vietnam,12-Jun-27,45000,07/22/2027,vietnam

@@ -145,6 +145,21 @@ def api_ingest(file: UploadFile = File(...), source_type: str = Form("gl"), sour
         return _run(workflow.ingest_file, store, path, source_type, source_name or None, mapping)
 
 
+@app.post("/api/preview")
+def api_preview(file: UploadFile = File(...), source_type: str = Form("gl"), column_mapping: str = Form("")):
+    """Show how a file would be read (nothing is saved): header row, column mapping, sample rows, stats, warnings."""
+    mapping = None
+    if column_mapping.strip():
+        try:
+            mapping = json.loads(column_mapping)
+            if not isinstance(mapping, dict):
+                raise ValueError
+        except ValueError:
+            raise HTTPException(status_code=400, detail="column_mapping must be a JSON object")
+    with _upload_to_disk(file) as path:
+        return _run(workflow.preview, path, source_type, mapping)
+
+
 @app.delete("/api/sources/{source_id}")
 def api_delete_source(source_id: str):
     with _store() as store:
@@ -157,10 +172,11 @@ def api_delete_source(source_id: str):
 
 @app.post("/api/match")
 def api_match(amount_tolerance: float = Form(0.01), date_tolerance: int = Form(3),
-              vendor_threshold: float = Form(0.8), ignore_sign: bool = Form(False), name: str = Form("")):
+              vendor_threshold: float = Form(0.8), ignore_sign: bool = Form(False), name: str = Form(""),
+              engine: str = Form("rules"), min_probability: float = Form(0.7), totals_tolerance_pct: float = Form(0.1)):
     with _store() as store:
         return _run(workflow.run_reconciliation, store, amount_tolerance, date_tolerance, vendor_threshold,
-                    ignore_sign, name)
+                    ignore_sign, name, engine, min_probability, totals_tolerance_pct)
 
 
 @app.get("/api/results")
@@ -216,6 +232,19 @@ def api_suggest_columns(file: UploadFile = File(...)):
         "auto_detected": detect_columns(headers),
         "ai_suggested": suggest_columns(headers, [t.raw_data for t in transactions[:3]]),
     }
+
+
+@app.get("/api/engine")
+def api_engine():
+    """Is the optional probabilistic (Splink) engine installed?"""
+    return workflow.engine_status()
+
+
+@app.get("/api/duplicates")
+def api_duplicates(min_probability: float = 0.85):
+    """Possible double-entered items within each source (no AI needed)."""
+    with _store() as store:
+        return _run(workflow.find_duplicates, store, min_probability)
 
 
 @app.get("/api/anomalies")

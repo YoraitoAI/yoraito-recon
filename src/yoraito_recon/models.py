@@ -17,6 +17,7 @@ class MatchType(str, Enum):
     EXACT = "exact"
     FUZZY = "fuzzy"
     PARTIAL = "partial"
+    PROBABILISTIC = "probabilistic"  # learned match probability (Splink), a second pass after the rules
     COMBINATION = "combination"  # many-to-many: several items in one source = several in another
     RULE = "rule"  # reserved; the engine does not currently emit this
 
@@ -67,6 +68,8 @@ class Transaction:
     account_name: str = ""
     currency: str = "USD"
     raw_data: dict = field(default_factory=dict)
+    settlement_date: str = ""          # ISO date a payment processor pays this item out (batch matching)
+    gross_amount: float | None = None  # amount before processor fees, when the file has both gross and net
 
 
 @dataclass

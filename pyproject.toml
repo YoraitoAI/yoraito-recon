@@ -13,6 +13,7 @@ dependencies = [
     "python-multipart>=0.0.9",
     "mcp>=2.3",
     "pdfplumber>=0.10",
+    "rapidfuzz>=3.6",
 ]
 
 [project.scripts]
@@ -26,7 +27,9 @@ dev = ["pytest>=8", "httpx>=0.27"]
 [project.optional-dependencies]
 # Pick the SDK for the provider you set in YORAITO_AI_PROVIDER (Ollama/vLLM/LM Studio use the openai SDK).
 ai = ["openai>=1.0", "anthropic>=0.30"]
-dev = ["pytest>=8", "httpx>=0.27"]
+# Optional second matching pass that learns from your data (Fellegi-Sunter record linkage). See README.
+probabilistic = ["splink>=5.0,<6"]
+dev = ["pytest>=8", "httpx>=0.27", "splink>=5.0,<6"]
 
 [build-system]
 requires = ["hatchling>=1.24"]
