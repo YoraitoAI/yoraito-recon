@@ -63,11 +63,57 @@ def ingest_file(store: ReconStore, path: str | Path, source_type: str = "gl",
     }
 
 
+def preview(path: str | Path, source_type: str = "gl", column_mapping: dict[str, str] | None = None) -> dict:
+    """How a file would be read (header row, detected / used column mapping, sample rows, stats, warnings)."""
+    from .parser import preview_file
+    try:
+        st = SourceType(source_type)
+    except ValueError:
+        raise ReconError(f"Unknown source type {source_type!r}. Use one of: " + ", ".join(t.value for t in SourceType))
+    try:
+        return preview_file(Path(path), st, column_mapping)
+    except (ValueError, ImportError) as e:
+        raise ReconError(str(e)) from e
+
+
 # -- matching -------------------------------------------------------------
 
 def _to_transactions(rows: list[dict]) -> list[Transaction]:
     fields = Transaction.__dataclass_fields__
     return [Transaction(**{k: v for k, v in r.items() if k in fields}) for r in rows]
+
+
+def _out_of_scope_signs(sources: list[dict], rows_by_source: list[list[dict]], ignore_sign: bool) -> dict[str, str]:
+    """Sources that carry BOTH money in and money out where the other files carry only one direction.
+
+    A bank statement has deposits and withdrawals; bookings and payments only have receipts. The withdrawals can never
+    match anything, so they are out of scope (not failures). Returns ``{source_id: "negative" | "positive"}``.
+    """
+    if ignore_sign or len(sources) < 2:
+        return {}
+    scope: dict[str, str] = {}
+    for i, s in enumerate(sources):
+        mine = rows_by_source[i]
+        pos = sum(1 for t in mine if t["amount"] > 0)
+        neg = sum(1 for t in mine if t["amount"] < 0)
+        if not pos or not neg:
+            continue
+        others = [t for j, rows in enumerate(rows_by_source) if j != i for t in rows]
+        o_pos = sum(1 for t in others if t["amount"] > 0)
+        o_neg = sum(1 for t in others if t["amount"] < 0)
+        total = o_pos + o_neg
+        if not total:
+            continue
+        if o_neg / total < 0.02 <= o_pos / total:
+            scope[s["id"]] = "negative"
+        elif o_pos / total < 0.02 <= o_neg / total:
+            scope[s["id"]] = "positive"
+    return scope
+
+
+def _is_out_of_scope(t: dict, scope: dict[str, str]) -> bool:
+    kind = scope.get(t["source_id"])
+    return (kind == "negative" and t["amount"] < 0) or (kind == "positive" and t["amount"] > 0)
 
 
 def _signature(sources: list[dict]) -> str:
@@ -79,28 +125,68 @@ def run_reconciliation(store: ReconStore,
                        date_tolerance_days: int = DEFAULT_DATE_TOLERANCE_DAYS,
                        vendor_threshold: float = DEFAULT_VENDOR_SIMILARITY,
                        ignore_sign: bool = False,
-                       name: str = "") -> dict:
+                       name: str = "",
+                       engine: str = "rules",
+                       min_probability: float = 0.7,
+                       totals_tolerance_pct: float = 0.1) -> dict:
     """Match across every ingested source and replace the stored results.
 
     Exceptions a user already resolved/dismissed keep that state if the same transaction is
     still unmatched after the re-run. Every run is also recorded in the history (a re-run with the
     same sources and settings updates that history entry instead of adding a duplicate).
-    Returns ``get_results(store)``.
+    ``engine="probabilistic"`` adds a Splink pass after the rules; if it cannot run, the reason is reported in
+    ``summary["notes"]`` and the rules result is used. Returns ``get_results(store)``.
     """
     if amount_tolerance < 0 or date_tolerance_days < 0 or not 0 <= vendor_threshold <= 1:
         raise ReconError("Tolerances must be >= 0 and the vendor threshold must be between 0 and 1.")
+    if engine not in ("rules", "probabilistic"):
+        raise ReconError(f"Unknown engine {engine!r}. Use 'rules' or 'probabilistic'.")
+    if not 0 < min_probability < 1:
+        raise ReconError("The probability threshold must be between 0 and 1 (exclusive).")
+    if not 0 <= totals_tolerance_pct <= 50:
+        raise ReconError("The totals tolerance must be between 0 and 50 percent.")
     sources = store.get_sources()
     if len(sources) < 2:
         raise ReconError("Need at least 2 sources. Ingest two files first.")
 
-    all_txns = [_to_transactions(store.get_transactions(s["id"])) for s in sources]
-    for s, txns in zip(sources, all_txns):
-        if not txns:
+    rows_by_source = [store.get_transactions(s["id"]) for s in sources]
+    for s, rows in zip(sources, rows_by_source):
+        if not rows:
             raise ReconError(f"Source '{s['name']}' has no transactions. Delete it or upload a file with data.")
+    # which column links these files? Found from the values, so renamed headers do not break the link.
+    from .linking import apply_keys, discover_keys
+    discovery = discover_keys(sources, [t for rows in rows_by_source for t in rows])
+    for rows in rows_by_source:
+        apply_keys(rows, discovery["keys"])
+    notes: list[str] = list(discovery["notes"])
+
+    # money in one direction only in the other files (e.g. bank withdrawals): never comparable, so out of scope
+    scope = _out_of_scope_signs(sources, rows_by_source, ignore_sign)
+    for s, rows in zip(sources, rows_by_source):
+        n = sum(1 for t in rows if _is_out_of_scope(t, scope))
+        if n:
+            direction = "money out (withdrawals)" if scope[s["id"]] == "negative" else "money in (deposits)"
+            notes.append(f"{n:,} '{s['name']}' row(s) of {direction} were not compared: none of the other files contain any.")
+
+    # compare totals (batches, instalments, direct payments) first: what a total explains is not an exception
+    from .checks import run_checks
+    from .totals import compute_totals, legs_by_txn
+    checks = run_checks(sources, rows_by_source)
+    try:
+        totals = compute_totals(sources, [t for rows in rows_by_source for t in rows], amount_tolerance,
+                                date_tolerance_days, ignore_sign, totals_tolerance_pct)
+    except Exception as e:                     # totals are an extra view: never fail the reconciliation because of them
+        totals = []
+        notes.append(f"Totals could not be computed ({type(e).__name__}: {e}).")
+    legs = legs_by_txn(totals)
+
+    all_txns = [_to_transactions([t for t in rows if not _is_out_of_scope(t, scope)]) for rows in rows_by_source]
     groups, unmatched = run_matching_nway(all_txns, amount_tolerance, date_tolerance_days, vendor_threshold,
-                                          ignore_sign)
+                                          ignore_sign, engine, min_probability, notes)
     exceptions = generate_exceptions_nway(all_txns, unmatched, groups, amount_tolerance,
                                           date_tolerance_days, vendor_threshold, ignore_sign)
+    # only what has NO counterpart anywhere is an exception: an item inside a deal, a batch or a direct payment has one
+    exceptions = [e for e in exceptions if e.transaction_id not in legs]
     for exc in exceptions:  # show source names, not internal ids, in the explanation
         for s in sources:
             exc.reason = exc.reason.replace(s["id"], f"'{s['name']}'")
@@ -122,13 +208,16 @@ def run_reconciliation(store: ReconStore,
 
     run_id = f"run_{datetime.now().strftime('%Y%m%d%H%M%S%f')}"
     params = {"amount_tolerance": amount_tolerance, "date_tolerance_days": date_tolerance_days,
-              "vendor_threshold": vendor_threshold, "ignore_sign": bool(ignore_sign)}
+              "vendor_threshold": vendor_threshold, "ignore_sign": bool(ignore_sign),
+              "engine": engine, "min_probability": min_probability, "totals_tolerance_pct": totals_tolerance_pct}
     signature = _signature(sources)
 
     store.clear_results()
     store.save_match_groups(groups)
     store.save_exceptions(exceptions)
-    store.save_run(run_id=run_id, ran_at=now, params=params, summary={"signature": signature})
+    store.save_run(run_id=run_id, ran_at=now, params=params,
+                   summary={"signature": signature, "notes": notes, "keys": discovery["keys"], "scope": scope,
+                            "totals": totals, "checks": checks})
     results = get_results(store)
     _record_history(store, run_id, now, params, signature, sources, results, (name or "").strip())
     return results
@@ -252,6 +341,13 @@ def get_results(store: ReconStore) -> dict:
     txns = store.get_transactions()
     txn_map = {t["id"]: t for t in txns}
     last_run = store.get_last_run()
+    if last_run:                                   # show the same linking column the run used
+        from .linking import apply_keys
+        apply_keys(txns, (last_run["summary"] or {}).get("keys") or {})
+        txn_map = {t["id"]: t for t in txns}
+    run_summary = (last_run["summary"] or {}) if last_run else {}
+    scope = run_summary.get("scope") or {}
+    oos_ids = {t["id"] for t in txns if _is_out_of_scope(t, scope)}
     groups = store.get_match_groups()
     exceptions = store.get_exceptions()
 
@@ -268,7 +364,7 @@ def get_results(store: ReconStore) -> dict:
     has_run = last_run is not None
 
     src_order = {s["id"]: i for i, s in enumerate(sources)}
-    type_order = {"exact": 0, "fuzzy": 1, "partial": 2, "combination": 3}
+    type_order = {"exact": 0, "fuzzy": 1, "probabilistic": 2, "partial": 3, "combination": 4}
     group_views = []
     for g in groups:
         members = sorted((view(m["transaction_id"], m["source_id"]) for m in g["members"]),
@@ -280,9 +376,14 @@ def get_results(store: ReconStore) -> dict:
                                     g["members"][0]["reference"] or "", g["members"][0]["id"]))
 
     unmatched: dict[str, list[dict]] = {s["id"]: [] for s in sources}
+    out_of_scope: dict[str, list[dict]] = {s["id"]: [] for s in sources}
     if has_run:
         for t in txns:
-            if t["id"] not in matched_ids and t["source_id"] in unmatched:
+            if t["source_id"] not in unmatched:
+                continue
+            if t["id"] in oos_ids:
+                out_of_scope[t["source_id"]].append(view(t["id"]))
+            elif t["id"] not in matched_ids:
                 unmatched[t["source_id"]].append(view(t["id"]))
 
     exception_views = [{
@@ -293,7 +394,7 @@ def get_results(store: ReconStore) -> dict:
         "suggested": [view(tid) for tid in (e["suggested_matches"] or [])],
     } for e in exceptions]
 
-    total = len(txns)
+    total = len(txns) - len(oos_ids)               # out-of-scope rows are not part of the comparison
     matched = len(matched_ids)
     by_type: dict[str, int] = {}
     for g in groups:
@@ -303,23 +404,76 @@ def get_results(store: ReconStore) -> dict:
         "stale": bool(has_run and last_run["summary"].get("signature") != _signature(sources)),
         "ran_at": last_run["ran_at"] if has_run else None,
         "params": last_run["params"] if has_run else None,
+        "notes": (last_run["summary"].get("notes") or []) if has_run else [],
         "sources": len(sources),
         "total_transactions": total,
         "match_groups": len(groups),
         "groups_by_type": by_type,
+        "low_confidence_groups": sum(1 for g in groups if g["confidence"] < 0.6),
         "matched_transactions": matched,
         "unmatched_transactions": (total - matched) if has_run else 0,
         "exceptions": len(exceptions),
         "open_exceptions": sum(1 for e in exceptions if e["status"] == "open"),
         "match_rate": round(matched / total * 100, 1) if (has_run and total) else 0.0,
     }
+    totals: list[dict] = []
+    if has_run:
+        from .totals import ATTENTION, compute_totals, covered_ids
+        totals = run_summary.get("totals")
+        if totals is None:                          # a run saved before totals were stored with it
+            p = last_run["params"] or {}
+            totals = compute_totals(sources, txns, p.get("amount_tolerance", 0.01), p.get("date_tolerance_days", 3),
+                                    bool(p.get("ignore_sign")), p.get("totals_tolerance_pct", 0.1))
+        from .totals import difference_kind, difference_rows, legs_by_txn
+        legs = legs_by_txn(totals)
+        in_scope = [t for t in txns if t["id"] not in oos_ids]
+        has_counterpart = [t for t in in_scope if t["id"] in matched_ids or t["id"] in legs]
+        # fully reconciled: matched, or at least one link balances (a payment in a matched settlement batch is accounted for
+        # even when its deal is still part-paid - that difference belongs to the booking)
+        fully = [t for t in in_scope if t["id"] in matched_ids or any(x["ok"] for x in legs.get(t["id"], []))]
+        # 'To review' must list EVERY item with no counterpart. A run saved by an older version may have dropped some from
+        # its exceptions; add them back so the count and the sheet always agree.
+        no_cp_ids = {t["id"] for t in in_scope} - {t["id"] for t in has_counterpart}
+        listed = {e["transaction"]["id"] for e in exception_views}
+        for t in in_scope:
+            if t["id"] in no_cp_ids and t["id"] not in listed:
+                exception_views.append({
+                    "id": f"auto_{t['id']}", "type": "unmatched", "status": "open",
+                    "reason": "No counterpart in any file: no shared ID, settlement batch or name links it to anything.",
+                    "confidence": 0.0, "resolution": None, "resolved_by": None, "resolved_at": None, "ai_explanation": None,
+                    "transaction": view(t["id"]), "suggested": []})
+        summary["exceptions"] = len(exception_views)
+        summary["open_exceptions"] = sum(1 for e in exception_views if e["status"] == "open")
+        diff_rows = list(difference_rows(totals, no_cp_ids))
+        differences = len(diff_rows)
+        by_kind: dict[str, int] = {}
+        for l_, r_ in diff_rows:
+            k_ = difference_kind(l_, r_)
+            by_kind[k_] = by_kind.get(k_, 0) + 1
+        summary["differences_by_kind"] = by_kind
+        summary["out_of_scope"] = len(oos_ids)
+        summary["with_counterpart"] = len(has_counterpart)
+        summary["fully_reconciled"] = len(fully)
+        summary["no_counterpart"] = len(in_scope) - len(has_counterpart)
+        summary["differences"] = differences
+        summary["reconciled_rate"] = round(len(has_counterpart) / len(in_scope) * 100, 1) if in_scope else 0.0
+        summary["covered_by_totals"] = len(has_counterpart) - len([t for t in in_scope if t["id"] in matched_ids])
+        summary["totals_attention"] = differences
+        summary["to_review"] = summary["open_exceptions"]
+        summary["checks"] = run_summary.get("checks") or []
+    else:
+        summary.update({"out_of_scope": 0, "covered_by_totals": 0, "totals_attention": 0, "to_review": 0, "with_counterpart": 0,
+                        "fully_reconciled": 0, "no_counterpart": 0, "differences": 0, "reconciled_rate": 0.0, "checks": [],
+                        "differences_by_kind": {}})
     return {
         "sources": [{"id": s["id"], "name": s["name"], "type": s["type"],
                      "record_count": s["record_count"], "imported_at": s["imported_at"]} for s in sources],
         "summary": summary,
         "match_groups": group_views,
         "unmatched": unmatched,
+        "out_of_scope": out_of_scope,
         "exceptions": exception_views,
+        "totals": totals,
     }
 
 
@@ -365,3 +519,36 @@ def explain(store: ReconStore, exception_id: str) -> dict:
         store.save_ai_explanation(exception_id, text)
         _sync_history_exception(store, exception_id)
     return {"exception_id": exception_id, "explanation": text, "ai_used": ai_used}
+
+
+# -- probabilistic engine & duplicates -------------------------------------
+
+def engine_status() -> dict:
+    """Whether the optional Splink engine is available (no network, no data)."""
+    from . import probabilistic as P
+    return {"installed": P.is_installed(), "version": P.version(), "min_records": P.MIN_RECORDS,
+            "install_hint": None if P.is_installed() else 'pip install "yoraito-recon[probabilistic]"'}
+
+
+def find_duplicates(store: ReconStore, min_probability: float = 0.85) -> dict:
+    """Items that look like the same transaction entered twice within one source (needs no AI).
+
+    Uses a Splink model when it is installed and the source is large enough, otherwise a deterministic rule
+    (same amount and same reference or vendor, dates within 3 days).
+    """
+    from . import probabilistic as P
+    if not 0 < min_probability < 1:
+        raise ReconError("The probability threshold must be between 0 and 1 (exclusive).")
+
+    def view(t: Transaction, source_name: str) -> dict:
+        return {"id": t.id, "source_id": t.source_id, "source_name": source_name, "date": t.date,
+                "amount": t.amount, "reference": t.reference, "vendor": t.vendor, "description": t.description}
+
+    found = []
+    for src in store.get_sources():
+        txns = _to_transactions(store.get_transactions(src["id"]))
+        for d in P.find_possible_duplicates(txns, min_probability):
+            found.append({"source_id": src["id"], "source_name": src["name"], "probability": round(d["probability"], 3),
+                          "method": d["method"], "a": view(d["a"], src["name"]), "b": view(d["b"], src["name"])})
+    found.sort(key=lambda x: (-x["probability"], x["source_name"], x["a"]["date"]))
+    return {"duplicates": found, "engine": engine_status()}

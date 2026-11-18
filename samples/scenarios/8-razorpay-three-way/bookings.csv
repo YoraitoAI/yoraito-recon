@@ -1,0 +1,11 @@
+data_entry_date,deal_id,deal_name,booking_date,booking_value,trip_start_date,destination
+06/11/2026,402000000001,Asha Rao - Thailand,08-Jun-26,100000,07/18/2026,thailand
+06/11/2026,402000000002,Vikram Shah - Bali,08-Jun-26,80000,07/18/2026,bali
+06/12/2026,402000000003,Neha Gupta - Vietnam,09-Jun-26,150000,07/19/2026,vietnam
+06/12/2026,402000000004,Rohit Jain - Dubai,09-Jun-26,60000,07/19/2026,dubai
+06/13/2026,402000000005,Priya Nair - Maldives,10-Jun-26,90000,07/20/2026,maldives
+06/13/2026,402000000006,Sandeep Kumar - Bali,10-Jun-26,120000,07/20/2026,bali
+06/14/2026,402000000007,Meera Iyer - Thailand,11-Jun-26,70000,07/21/2026,thailand
+06/14/2026,402000000008,Arjun Mehta - Vietnam,11-Jun-26,55000,07/21/2026,vietnam
+06/15/2026,402000000009,Kavya Reddy - Europe,12-Jun-26,200000,07/22/2026,europe
+06/15/2026,402000000010,Imran Khan - Dubai,12-Jun-26,45000,07/22/2026,dubai
