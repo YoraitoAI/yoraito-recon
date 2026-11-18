@@ -648,6 +648,63 @@ def combination_match_nway(
 # Orchestration
 # --------------------------------------------------------------------------
 
+COINCIDENCE_SHIFTS = (17, -23)   # days the other files are moved by when testing amount-only matches against chance
+COINCIDENCE_RATIO = 0.3          # amount-only matches are dropped when chance alone produces this share of them
+
+
+def _shift_dates(sources: list[list[Transaction]], days: int) -> list[list[Transaction]]:
+    """Copies of the sources where every file except the first is moved by a different number of days. Amounts stay the
+    same, but every real time relationship between the files is destroyed."""
+    from dataclasses import replace
+    from datetime import date, timedelta
+    out = []
+    for i, txns in enumerate(sources):
+        if i == 0:
+            out.append(txns)
+            continue
+        moved = []
+        for t in txns:
+            o = _ordinal(t.date)
+            moved.append(replace(t, date=(date.fromordinal(o + days * i)).isoformat()) if o is not None else t)
+        out.append(moved)
+    return out
+
+
+def _coincidence_check(groups: list[MatchGroup], sources: list[list[Transaction]], before: list[set[str]],
+                       used_ids: list[set[str]], amount_tolerance: float, date_tolerance_days: int, ignore_sign: bool,
+                       notes: list[str] | None) -> list[MatchGroup]:
+    """Are the amount-only partial matches (no shared ID, no shared name) real, or would chance produce them anyway?
+
+    The same search is repeated with the other files' dates moved by weeks. If that still finds a comparable number of
+    "matches", then on this data a set of amounts adding up to another amount is a coincidence, and those groups are
+    dropped (their transactions go back to unmatched). Groups supported by an ID or a name are always kept.
+    """
+    unsupported = [g for g in groups if g.match_criteria.get("support") == "none"]
+    if len(unsupported) < 5:
+        return groups
+    baseline = []
+    for days in COINCIDENCE_SHIFTS:
+        trial_used = [set(u) for u in before]
+        trial, _ = partial_match_nway(_shift_dates(sources, days), amount_tolerance, date_tolerance_days, trial_used, ignore_sign)
+        baseline.append(sum(1 for g in trial if g.match_criteria.get("support") == "none"))
+    chance = sum(baseline) / len(baseline)
+    if chance < COINCIDENCE_RATIO * len(unsupported):
+        if notes is not None:
+            notes.append(f"Amount-only partial matches passed the coincidence check: {len(unsupported)} found, about "
+                         f"{chance:.0f} when the dates are scrambled.")
+        return groups
+    for g in unsupported:
+        for m in g.members:
+            for k, txns in enumerate(sources):
+                if m.source_id == (txns[0].source_id if txns else None):
+                    used_ids[k].discard(m.transaction_id)
+    if notes is not None:
+        notes.append(f"{len(unsupported)} amount-only partial match(es) were NOT used: with the dates scrambled by weeks, the "
+                     f"same search still finds about {chance:.0f} 'matches', so on this data a set of amounts adding up to "
+                     f"another amount is a coincidence unless an ID or a name supports it.")
+    return [g for g in groups if g.match_criteria.get("support") != "none"]
+
+
 def run_matching_nway(
     sources: list[list[Transaction]],
     amount_tolerance: float = DEFAULT_AMOUNT_TOLERANCE,
@@ -675,7 +732,10 @@ def run_matching_nway(
     groups, _ = fuzzy_match_nway(sources, amount_tolerance, date_tolerance_days,
                                  vendor_similarity_threshold, used_ids, ignore_sign)
     all_groups.extend(groups)
+    before_partial = [set(u) for u in used_ids]
     groups, _ = partial_match_nway(sources, amount_tolerance, date_tolerance_days, used_ids, ignore_sign)
+    groups = _coincidence_check(groups, sources, before_partial, used_ids, amount_tolerance, date_tolerance_days,
+                                ignore_sign, notes)
     all_groups.extend(groups)
     groups, _ = combination_match_nway(sources, amount_tolerance, date_tolerance_days,
                                        vendor_similarity_threshold, used_ids, ignore_sign)

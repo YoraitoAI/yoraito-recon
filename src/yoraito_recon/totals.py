@@ -122,13 +122,22 @@ def _reference_link(a_src: dict, a_rows: list[dict], b_src: dict, b_rows: list[d
         return abs(v) if ignore_sign else v
 
     rows = []
+    bases = ("net", "gross") if (a_gross or b_gross) else ("net",)
     for key in set(ga) | set(gb):
         a, b = ga.get(key, []), gb.get(key, [])
         label = next((t.get("vendor") for t in a + b if t.get("vendor")), "")
-        rows.append(_row(key, label, a, b, [value(t, a_gross) for t in a], [value(t, b_gross) for t in b],
-                         amount_tolerance, pct))
+        # a booking may be recorded net of the processor's fee or gross (what the customer paid): use whichever agrees
+        best = None
+        for basis in bases:
+            row = _row(key, label, a, b, [value(t, basis == "gross") for t in a], [value(t, basis == "gross") for t in b],
+                       amount_tolerance, pct)
+            if best is None or abs(row["difference"]) < abs(best["difference"]) - 1e-9:
+                best, best["basis"] = row, basis
+        rows.append(best)
+    _same_name_hints(rows, a_src["name"], b_src["name"])
     rows = _sort(rows)
-    basis = ("gross amounts (before fees)" if (a_gross or b_gross) else "amounts")
+    basis = ("net amounts (after fees) or gross amounts (what the customer paid), whichever agrees - shown per row"
+             if (a_gross or b_gross) else "amounts")
     return {
         "kind": "reference",
         "title": f"{a_src['name']} vs {b_src['name']} - by reference",
@@ -140,6 +149,62 @@ def _reference_link(a_src: dict, a_rows: list[dict], b_src: dict, b_rows: list[d
                  f"even if several items make up one side."),
         "summary": _summarise(rows), "rows": rows,
     }
+
+
+def _word_similarity(a: str, b: str) -> float:
+    """0-100 spelling similarity of two words (RapidFuzz when installed, else difflib)."""
+    try:
+        from rapidfuzz import fuzz
+        return fuzz.ratio(a, b)
+    except ImportError:
+        from difflib import SequenceMatcher
+        return 100.0 * SequenceMatcher(None, a, b).ratio()
+
+
+class _NameIndex:
+    """How distinctive each name word is across a set of texts. 'singh', 'kumar' or a destination appear everywhere and
+    prove little; a rare surname proves a lot (the same idea as Splink's term-frequency adjustment)."""
+
+    def __init__(self, texts: list[str]):
+        self.df: dict[str, int] = {}
+        for t in texts:
+            for w in _name_words(t):
+                self.df[w] = self.df.get(w, 0) + 1
+        self.rare_limit = max(3, int(0.02 * max(len(texts), 1)))
+
+    def shared(self, a: str, b: str) -> tuple[set[str], set[str]]:
+        """Words the two names share - spelling variants count ('aggarwal' = 'agarwal') - and which of those are rare."""
+        wa, wb = _name_words(a), _name_words(b)
+        common = wa & wb
+        for x in wa - common:
+            if len(x) >= 5:
+                y = max(wb - common, key=lambda w: _word_similarity(x, w), default=None)
+                if y is not None and len(y) >= 5 and _word_similarity(x, y) >= 88:
+                    common.add(x)
+        return common, {w for w in common if self.df.get(w, 0) <= self.rare_limit}
+
+    def related(self, a: str, b: str) -> bool:
+        common, rare = self.shared(a, b)
+        return len(common) >= 2 and len(rare) >= 1
+
+
+def _same_name_hints(rows: list[dict], a_name: str, b_name: str) -> None:
+    """An ID that exists on one side only, while the other side has the same customer NAME under another ID, is probably
+    a booking recorded with a different ID. Say so on the row (a hint for the reviewer, not a match)."""
+    only_a = [r for r in rows if r["status"] == "only_a" and r["label"]]
+    only_b = [r for r in rows if r["status"] == "only_b" and r["label"]]
+    a_rows = [r for r in rows if r["a_count"] and r["label"]]
+    if not only_b and not only_a:
+        return
+    index = _NameIndex([r["label"] for r in rows if r["label"]])
+    for r in only_b:
+        hit = next((x for x in a_rows if index.related(r["label"], x["label"])), None)
+        if hit:
+            r["hint"] = f"Same name as {a_name} {hit['key']} ('{hit['label'][:40]}') - recorded under a different ID?"
+    for r in only_a:
+        hit = next((x for x in only_b if index.related(r["label"], x["label"])), None)
+        if hit:
+            r["hint"] = f"Same name as {b_name} {hit['key']} ('{hit['label'][:40]}') - paid under a different ID?"
 
 
 # --------------------------------------------------------------------------
@@ -352,6 +417,21 @@ def _batch_link(s_src: dict, s_rows: list[dict], t_src: dict, t_rows: list[dict]
         if t["id"] not in pool.used:
             rows.append(_row(t["date"], (t.get("description") or t.get("vendor") or "")[:60], [], [t], [],
                              [_amount_of(t, ignore_sign)], amount_tolerance, pct))
+    # who pays the settlements? words common to the credits that matched a batch (e.g. the processor's company name).
+    # An unexplained credit from that same payer is most likely a settlement of payments outside this file's period.
+    paid = [i["note"] for r in rows if r["status"] in OK_STATUSES and r["a_count"] for i in r["b_items"]]
+    payer = set()
+    if len(paid) >= 3:
+        counts: dict[str, int] = {}
+        for note in paid:
+            for w in {w for w in re.findall(r"[a-z]{4,}", (note or "").lower()) if w not in ("rtgs", "neft", "imps")}:
+                counts[w] = counts.get(w, 0) + 1
+        payer = {w for w, c in counts.items() if c >= 0.6 * len(paid)}
+    if len(payer) >= 2:
+        for r in rows:
+            if r["status"] == "only_b" and len(set(re.findall(r"[a-z]{4,}", (r["label"] or "").lower())) & payer) >= 2:
+                r["hint"] = (f"Same payer as the settlements ({' '.join(sorted(payer))}) - probably a settlement of payments "
+                             f"outside this file's period")
     rows = _sort(rows)
     return {
         "kind": "settlement",
@@ -379,13 +459,42 @@ def _name_words(text: str) -> set[str]:
     return {w for w in re.findall(r"[a-z]{3,}", (text or "").lower()) if w not in _NAME_STOP}
 
 
-def _residual_link(ref_link: dict, batch_link: dict, ignore_sign: bool, amount_tolerance: float) -> dict | None:
-    """Outstanding balances (bookings paid only in part, or not at all) against the bank credits that no batch explains.
+def _find_subset(target: float, items: list[dict], tol: float, max_size: int = 10, budget: int = 20_000) -> list[dict] | None:
+    """1..max_size items whose amounts add up to ``target`` within ``tol`` (largest first, pruned, bounded)."""
+    cands = sorted(items, key=lambda i: -abs(i["amount"]))
+    vals = [abs(i["amount"]) for i in cands]
+    chosen: list[dict] = []
+    steps = [0]
 
-    A balance and a credit can pair when their amounts are equal and the credit arrives within ``RESIDUAL_WINDOW_DAYS``
-    after the booking. Many credits share round amounts, so the NAMES decide: pairs are scored with a Splink model
-    when it is installed (it learns how much a shared name is worth), otherwise by shared name words, and a pair is
-    only kept if the names support it.
+    def dfs(start: int, remaining: float) -> bool:
+        if abs(remaining) <= tol and chosen:
+            return True
+        slots = max_size - len(chosen)
+        steps[0] += 1
+        if slots <= 0 or steps[0] > budget:
+            return False
+        for i in range(start, len(cands)):
+            if remaining > vals[i] * slots + tol:
+                break
+            if vals[i] > remaining + tol:
+                continue
+            chosen.append(cands[i])
+            if dfs(i + 1, remaining - vals[i]):
+                return True
+            chosen.pop()
+        return False
+
+    return list(chosen) if dfs(0, abs(target)) else None
+
+
+def _residual_link(ref_link: dict, batch_link: dict, ignore_sign: bool, amount_tolerance: float, pct: float = 0.0) -> dict | None:
+    """What is still owed on a booking after the processor's payments, matched to bank credits that no batch explains.
+
+    The NAME is the evidence (round amounts recur between unrelated people), the amount decides how:
+    * one credit equal to the outstanding balance - scored by a Splink model when it is installed;
+    * several credits from the same customer that add up to it (paid in chunks), exactly or within the totals tolerance;
+    * credits from that customer that cover part of it (a part payment; the rest stays outstanding).
+    A credit is applied to one booking only; a credit whose name fits several bookings is only used where its amount fits.
     """
     from .models import Transaction
 
@@ -393,66 +502,99 @@ def _residual_link(ref_link: dict, batch_link: dict, ignore_sign: bool, amount_t
     credit_rows = [r for r in batch_link["rows"] if r["status"] == "only_b" and r["b_items"]]
     if not claims or not credit_rows:
         return None
-    claim_txns, credit_txns, claim_by_id, credit_by_id = [], [], {}, {}
-    for r in claims:
-        first = min((i["date"] for i in r["a_items"] if i["date"]), default="")
-        t = Transaction(id=f"claim:{r['key']}", source_id="claims", date=first, amount=r["difference"], vendor=r["label"])
-        claim_txns.append(t)
-        claim_by_id[t.id] = r
-    for r in credit_rows:
-        i = r["b_items"][0]
-        t = Transaction(id=i["id"], source_id="credits", date=i["date"], amount=abs(i["amount"]) if ignore_sign else i["amount"],
-                        vendor=i["note"])
-        credit_txns.append(t)
-        credit_by_id[t.id] = (r, i)
+    credits = [r["b_items"][0] for r in credit_rows]
 
-    pairs: list[tuple[float, Any, Any, dict, str]] = []
-    method = "names"
+    def amt(c: dict) -> float:
+        return abs(c["amount"]) if ignore_sign else c["amount"]
+
+    first = {r["key"]: min((i["date"] for i in r["a_items"] if i["date"]), default="") for r in claims}
+    names = _NameIndex([r["label"] for r in claims] + [c["note"] for c in credits])
+
+    def in_window(key: str, c: dict) -> bool:
+        start, day = _ordinal(first[key]), _ordinal(c["date"])
+        return bool(start and day) and -3 <= day - start <= RESIDUAL_WINDOW_DAYS
+
+    cand = {r["key"]: [c for c in credits if in_window(r["key"], c) and names.related(r["label"], c["note"])] for r in claims}
+    rows: list[dict] = []
+    used: set[str] = set()
+    done: set[str] = set()
+
+    def add(r: dict, chosen: list[dict], prob: float, evidence: dict, method: str, payment: str) -> None:
+        b_total = round(sum(amt(c) for c in chosen), 2)
+        rows.append({
+            "key": r["key"], "label": r["label"], "a_count": r["a_count"], "a_total": r["difference"],
+            "b_count": len(chosen), "b_total": b_total, "difference": round(r["difference"] - b_total, 2),
+            "status": _status(r["difference"], b_total, 1, len(chosen), _tol(amount_tolerance, len(chosen)), pct),
+            "a_items": r["a_items"], "a_more": r["a_more"], "b_items": chosen, "b_more": 0,
+            "a_ids": list(r.get("a_ids", [])), "b_ids": [c["id"] for c in chosen],
+            "probability": round(prob, 3), "evidence": evidence, "method": method, "payment": payment,
+        })
+        used.update(c["id"] for c in chosen)
+        done.add(r["key"])
+
+    # 1) one credit = the balance, scored by Splink (it learns how much a shared name is worth on this data)
+    method_note = "shared, distinctive name words"
     try:
         from . import probabilistic as P
+        claim_txns = [Transaction(id=f"claim:{r['key']}", source_id="claims", date=first[r["key"]], amount=r["difference"],
+                                  vendor=r["label"]) for r in claims]
+        credit_txns = [Transaction(id=c["id"], source_id="credits", date=c["date"], amount=amt(c), vendor=c["note"]) for c in credits]
         raw, _ = P.score_pairs([claim_txns, credit_txns], amount_tolerance, RESIDUAL_WINDOW_DAYS, 0.6)
-        for prob, _i, c, _j, k, evidence in raw:
-            if c.date and k.date and k.date >= c.date:
-                pairs.append((prob, c, k, evidence, "splink"))
-        method = "splink"
+        by_key = {f"claim:{r['key']}": r for r in claims}
+        by_credit = {c["id"]: c for c in credits}
+        for prob, _i, c, _j, k, evidence in sorted(raw, key=lambda p: (-p[0], p[2].id, p[4].id)):
+            r = by_key[c.id]
+            if r["key"] in done or k.id in used or not (c.date and k.date and k.date >= c.date):
+                continue
+            add(r, [by_credit[k.id]], prob, evidence, "splink", "full")
+        method_note = "a Splink model for single payments, shared distinctive name words for chunks and part payments"
     except Exception:
         pass
-    if method != "splink":
-        for c in claim_txns:
-            cw = _name_words(c.vendor)
-            for k in credit_txns:
-                if abs(k.amount - c.amount) <= _tol(amount_tolerance, 1) and k.date >= c.date and \
-                        (_ordinal(k.date) or 0) - (_ordinal(c.date) or 0) <= RESIDUAL_WINDOW_DAYS:
-                    shared = cw & _name_words(k.vendor)
-                    if len(shared) >= 2 or (shared and len(cw) <= 2):
-                        pairs.append((min(0.95, 0.6 + 0.15 * len(shared)), c, k, {"name words": len(shared)}, "names"))
 
-    rows, used_claim, used_credit = [], set(), set()
-    for prob, c, k, evidence, how in sorted(pairs, key=lambda p: (-p[0], p[1].id, p[2].id)):
-        if c.id in used_claim or k.id in used_credit:
+    # 2) chunks: credits from the same customer adding up to the balance (exactly, then within the totals tolerance)
+    order = sorted(claims, key=lambda r: (len(cand[r["key"]]), r["key"]))
+    for r in order:
+        if r["key"] in done:
             continue
-        used_claim.add(c.id)
-        used_credit.add(k.id)
-        r, i = claim_by_id[c.id], credit_by_id[k.id][1]
-        rows.append({
-            "key": r["key"], "label": r["label"], "a_count": r["a_count"], "a_total": r["difference"], "b_count": 1,
-            "b_total": i["amount"], "difference": round(r["difference"] - i["amount"], 2), "status": "balanced",
-            "a_items": r["a_items"], "a_more": r["a_more"], "b_items": [i], "b_more": 0,
-            "a_ids": [], "b_ids": [i["id"]],           # the booking's own items stay with the deal row; this row explains the credit
-            "probability": round(prob, 3), "evidence": evidence, "method": how,
-        })
+        pool = [c for c in cand[r["key"]] if c["id"] not in used]
+        if not pool:
+            continue
+        chosen = _find_subset(r["difference"], pool, _tol(amount_tolerance, len(pool)))
+        if chosen is None and pct:
+            chosen = _find_subset(r["difference"], pool, max(_tol(amount_tolerance, len(pool)), pct / 100.0 * r["difference"]))
+        if chosen:
+            common, rare = names.shared(r["label"], chosen[0]["note"])
+            add(r, chosen, min(0.95, 0.6 + 0.1 * len(common) + 0.1 * len(rare)), {"shared name words": len(common)},
+                "names", "full" if len(chosen) == 1 else "chunks")
+
+    # 3) part payments: credits that can only belong to this booking (no other open booking has that name)
+    owners: dict[str, list[str]] = {}
+    for key, cs in cand.items():
+        if key in done:
+            continue
+        for c in cs:
+            if c["id"] not in used:
+                owners.setdefault(c["id"], []).append(key)
+    for r in order:
+        if r["key"] in done:
+            continue
+        pool = [c for c in cand[r["key"]] if c["id"] not in used and len(owners.get(c["id"], [])) == 1]
+        if pool and sum(amt(c) for c in pool) < r["difference"] - _tol(amount_tolerance, len(pool)):
+            common, rare = names.shared(r["label"], pool[0]["note"])
+            add(r, pool, min(0.9, 0.55 + 0.1 * len(common) + 0.1 * len(rare)), {"shared name words": len(common)}, "names", "part")
+
     if not rows:
         return None
-    rows.sort(key=lambda r: -r["probability"])
+    rows.sort(key=lambda r: (r["payment"] == "part", -r["probability"], r["key"]))
     return {
         "kind": "residual",
-        "title": f"{ref_link['a_source']} outstanding balances paid directly into {batch_link['b_source']}",
+        "title": f"{ref_link['a_source']} balances paid directly into {batch_link['b_source']}",
         "a_source": ref_link["a_source"], "b_source": batch_link["b_source"],
         "key_label": "Reference / ID",
-        "note": (f"What is still outstanding on a '{ref_link['a_source']}' booking after the '{ref_link['b_source']}' payments, "
-                 f"matched to credits in '{batch_link['b_source']}' that no batch explains. Same amount, paid after the booking, "
-                 f"and the NAME must support it ({'scored by a Splink model that learns from the data' if method == 'splink' else 'shared name words'}). "
-                 f"The probability column shows how sure the match is; check the low ones."),
+        "note": (f"What is still owed on a '{ref_link['a_source']}' booking after the '{ref_link['b_source']}' payments, matched to "
+                 f"credits in '{batch_link['b_source']}' that no batch explains: one credit, several credits that add up (paid in "
+                 f"chunks), or a part payment. The NAME must support it - judged by {method_note}. Same amount alone is "
+                 f"never enough. 'Part payment' rows leave the rest of the balance outstanding."),
         "summary": _summarise(rows), "rows": rows,
     }
 
@@ -498,13 +640,72 @@ def compute_totals(sources: list[dict], txns: list[dict], amount_tolerance: floa
     for ref in [l for l in links if l["kind"] == "reference"]:
         for batch in [l for l in links if l["kind"] == "settlement"]:
             if batch["a_id"] == ref["b_id"] and batch["b_id"] != ref["a_id"]:
-                residual = _residual_link(ref, batch, ignore_sign, amount_tolerance)
+                residual = _residual_link(ref, batch, ignore_sign, amount_tolerance, tolerance_pct)
                 if residual:
-                    taken = {r["b_items"][0]["id"] for r in residual["rows"]}
+                    taken = {i for r in residual["rows"] for i in r["b_ids"]}
                     batch["rows"] = [r for r in batch["rows"] if not (r["status"] == "only_b" and r["b_items"][0]["id"] in taken)]
                     batch["summary"] = _summarise(batch["rows"])
+                    # the deal's own row now counts the direct payments too: booked = processor payments + direct payments
+                    deal_rows = {r["key"]: r for r in ref["rows"]}
+                    for r in residual["rows"]:
+                        d = deal_rows.get(r["key"])
+                        if d is None:
+                            continue
+                        d["direct_paid"] = round(d.get("direct_paid", 0.0) + r["b_total"], 2)
+                        d["direct_count"] = d.get("direct_count", 0) + r["b_count"]
+                        d["b_total"] = round(d["b_total"] + r["b_total"], 2)
+                        d["difference"] = round(d["a_total"] - d["b_total"], 2)
+                        d["status"] = _status(d["a_total"], d["b_total"], d["a_count"], d["b_count"] + d["direct_count"],
+                                              _tol(amount_tolerance, d["a_count"] + d["b_count"] + d["direct_count"]), tolerance_pct)
+                    ref["rows"] = _sort(ref["rows"])
+                    ref["summary"] = _summarise(ref["rows"])
                     links.append(residual)
     return links
+
+
+def legs_by_txn(links: list[dict]) -> dict[str, list[dict]]:
+    """For every transaction: the totals rows that give it a counterpart ("legs" of the three-way reconciliation).
+    A row that only lists one side (only_a / only_b) is the ABSENCE of a counterpart, so it is not a leg."""
+    out: dict[str, list[dict]] = {}
+    for link in links:
+        for r in link["rows"]:
+            if r["status"] in ("only_a", "only_b"):
+                continue
+            info = {"link": link["title"], "kind": link["kind"], "key": r["key"], "status": r["status"],
+                    "ok": r["status"] in OK_STATUSES, "difference": r["difference"]}
+            for tid in list(r.get("a_ids", [])) + list(r.get("b_ids", [])):
+                out.setdefault(tid, []).append(info)
+    return out
+
+
+def difference_rows(links: list[dict], no_counterpart: set[str]):
+    """The totals rows that belong on the 'Differences' sheet: matched groups whose totals do not agree. Balanced / close
+    rows are fine; direct-payment rows are folded into their deal row; a row made only of items with no counterpart
+    anywhere is not a difference but a 'To review' item. ONE definition, used by the summary count and the workbook."""
+    for link in links:
+        if link["kind"] == "residual":
+            continue
+        for r in link["rows"]:
+            if r["status"] in OK_STATUSES:
+                continue
+            ids = list(r.get("a_ids", [])) + list(r.get("b_ids", []))
+            if ids and all(i in no_counterpart for i in ids):
+                continue
+            yield link, r
+
+
+def difference_kind(link: dict, r: dict) -> str:
+    """Plain-language bucket for a difference row (used for the summary breakdown)."""
+    st = r["status"]
+    if link["kind"] == "settlement":
+        return "settlement batch vs bank credit"
+    if st == "a_higher":
+        return "booking not fully paid (outstanding)"
+    if st == "b_higher":
+        return "paid more than booked"
+    if st == "only_b":
+        return "payment for an ID that is not in the bookings file"
+    return "booking with no payment under its ID"
 
 
 def covered_ids(links: list[dict]) -> dict[str, dict]:
