@@ -100,8 +100,8 @@ def discover_keys(sources: list[dict], txns: list[dict]) -> dict:
     for i, a in enumerate(sources):
         for b in sources[i + 1:]:
             best = None
-            for ca, va in cols[a["id"]].items():
-                for cb, vb in cols[b["id"]].items():
+            for ca, va in cols[_key(a)].items():
+                for cb, vb in cols[_key(b)].items():
                     shared = len(va & vb)
                     overlap = shared / min(len(va), len(vb))
                     if shared < MIN_SHARED or overlap < MIN_OVERLAP:
@@ -111,7 +111,7 @@ def discover_keys(sources: list[dict], txns: list[dict]) -> dict:
                     if best is None or rank > best[0]:
                         best = (rank, ca, cb, shared, overlap)
             if best:
-                links.append({"a": a["id"], "a_column": best[1], "b": b["id"], "b_column": best[2],
+                links.append({"a": _key(a), "a_column": best[1], "b": _key(b), "b_column": best[2],
                               "shared": best[3], "overlap": round(best[4], 3)})
 
     keys: dict[str, str] = {}
@@ -142,3 +142,102 @@ def apply_keys(txns: list[dict], keys: dict[str, str]) -> None:
         if col:
             value = (t.get("raw_data") or {}).get(col)
             t["reference"] = "" if value is None else str(value).strip()
+
+
+_TOKEN = re.compile(r"[A-Za-z0-9]{10,}")
+
+
+def link_references_in_text(rows_by_source: list[list[dict]]) -> int:
+    """Find one file's reference number written inside another file's description, and use it as that row's reference.
+
+    A ledger often has no reference column but quotes the bank's reference in its narration ("... HDFCR520250424...").
+    Any long token in a row's text that equals a reference held by a row of ANOTHER file becomes the row's reference, so
+    the exact pass can use it (the exact pass still checks the amount and the date). Numeric references are also compared
+    without their leading zeros ("0000509146032516" is written "509146032516" in the narration). Only rows without a
+    reference of their own are changed. Returns how many rows were linked.
+    """
+    def forms(value: str) -> list[str]:
+        n = _norm(value)
+        out = [n]
+        if n.isdigit() and n.lstrip("0") != n and len(n.lstrip("0")) >= 10:
+            out.append(n.lstrip("0"))
+        return out
+
+    index: dict[str, tuple[int, str]] = {}          # normalised reference -> (source index, reference as written)
+    clash: set[str] = set()
+    for i, rows in enumerate(rows_by_source):
+        for t in rows:
+            ref = (t.get("reference") or "").strip()
+            if len(_norm(ref)) < 10 or not any(c.isdigit() for c in ref):
+                continue
+            for f in forms(ref):
+                if f in index and index[f][0] != i:
+                    clash.add(f)                    # the same value is a reference in two files: leave it to the exact pass
+                index.setdefault(f, (i, ref))
+    linked = 0
+    for i, rows in enumerate(rows_by_source):
+        for t in rows:
+            if (t.get("reference") or "").strip():
+                continue
+            hits = set()
+            for tok in _TOKEN.findall(f"{t.get('vendor') or ''} {t.get('description') or ''}"):
+                if not any(c.isdigit() for c in tok):
+                    continue
+                for f in forms(tok):
+                    if f in index and f not in clash and index[f][0] != i:
+                        hits.add(index[f][1])
+            if len(hits) == 1:
+                t["reference"] = next(iter(hits))
+                linked += 1
+    return linked + _link_unique_shared_tokens(rows_by_source, forms)
+
+
+def _key(t: dict) -> str:
+    return str(t.get("id") or id(t))
+
+
+def _link_unique_shared_tokens(rows_by_source: list[list[dict]], forms) -> int:
+    """No reference column anywhere? A long number that is written in exactly ONE row of each of two files (the same
+    bank / UTR / RTGS number quoted in both narrations) is a very strong link: use it as the reference of both rows.
+    A token seen in several rows of a file (a card number, a branch code) never links anything."""
+    index: list[dict[str, list[dict]]] = []
+    for rows in rows_by_source:
+        idx: dict[str, list[dict]] = {}
+        for t in rows:
+            if (t.get("reference") or "").strip():
+                continue
+            seen = set()
+            for tok in _TOKEN.findall(f"{t.get('vendor') or ''} {t.get('description') or ''}"):
+                if not any(c.isdigit() for c in tok):
+                    continue
+                for f in forms(tok):
+                    if f not in seen:
+                        seen.add(f)
+                        idx.setdefault(f, []).append(t)
+        index.append(idx)
+    partner: dict[str, set[str]] = {}
+    token_of: dict[tuple[str, str], str] = {}
+    for i in range(len(index)):
+        for j in range(i + 1, len(index)):
+            for f, rows_i in index[i].items():
+                rows_j = index[j].get(f)
+                if len(rows_i) == 1 and rows_j is not None and len(rows_j) == 1:
+                    a, b = rows_i[0], rows_j[0]
+                    partner.setdefault(_key(a), set()).add(_key(b))
+                    partner.setdefault(_key(b), set()).add(_key(a))
+                    token_of[(_key(a), _key(b))] = token_of[(_key(b), _key(a))] = f
+    linked = 0
+    by_id = {_key(t): t for rows in rows_by_source for t in rows}
+    for a_id, others in partner.items():
+        if len(others) != 1:
+            continue                                  # ambiguous: leave it to the other passes
+        b_id = next(iter(others))
+        if partner.get(b_id) != {a_id}:
+            continue
+        a, b = by_id[a_id], by_id[b_id]
+        if (a.get("reference") or "").strip() or (b.get("reference") or "").strip() or a_id > b_id:
+            continue
+        ref = token_of[(a_id, b_id)]
+        a["reference"] = b["reference"] = ref
+        linked += 2
+    return linked

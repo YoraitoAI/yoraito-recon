@@ -30,7 +30,7 @@ def _error(e: Exception) -> str:
 
 @mcp.tool()
 def recon_ingest(file_path: str, source_type: str = "gl", source_name: str = "") -> str:
-    """Import a source file (CSV, Excel .xlsx or text-based PDF) for reconciliation.
+    """Import a source file (CSV, Excel .xlsx/.xls or text-based PDF) for reconciliation.
 
     Args:
         file_path: Path to the file on the machine running this server

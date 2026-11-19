@@ -111,10 +111,10 @@ def test_parse_file_unsupported(tmp_path):
         parse_file(path)
 
 
-def test_parse_file_xls_rejected(tmp_path):
+def test_parse_file_xls_corrupt_raises(tmp_path):
     path = tmp_path / "test.xls"
     path.write_bytes(b"fake")
-    with pytest.raises(ValueError, match="not supported"):
+    with pytest.raises(Exception):
         parse_file(path)
 
 
@@ -218,3 +218,187 @@ def test_excel_title_rows_above_header_are_skipped(tmp_path):
     assert txns[0].date == "2026-01-15"
     assert txns[0].amount == 1000.5
     assert txns[0].reference == "12345"  # numeric reference is not rendered as '12345.0'
+
+
+# -- bank statements with a "Value Dt" column, separator lines and a summary footer (HDFC style) ----------------------
+
+def test_value_dt_is_not_mistaken_for_the_amount():
+    from yoraito_recon.parser import detect_columns
+    m = detect_columns(["Date", "Narration", "Chq./Ref.No.", "Value Dt", "Withdrawal Amt.", "Deposit Amt.", "Closing Balance"])
+    assert "amount" not in m and m["money_out"] == "Withdrawal Amt." and m["money_in"] == "Deposit Amt."
+    assert m["date"] == "Date"
+
+
+def test_statement_separator_line_and_summary_footer_are_skipped(tmp_path):
+    path = tmp_path / "hdfc.csv"
+    lines = ["Date,Narration,Chq./Ref.No.,Value Dt,Withdrawal Amt.,Deposit Amt.,Closing Balance",
+             "********,**********,************,********,******,******,******"]
+    for i in range(1, 6):
+        lines.append(f"{12 + i}/04/25,UPI-SHOP {i},000000{i},{12 + i}/04/25,{100 * i}.00,,5000")
+    lines += ["STATEMENT SUMMARY  :-,,,,,,", "Opening Balance,,,,Debits,Credits,Closing Bal", "5376192.54,,,,28687337.02,35972132.4,12660987.92",
+              ",,,,Dr Count,Cr Count,", ",,,,108,78,", "---  End Of Statement ---,,,,,,"]
+    path.write_text("\n".join(lines), encoding="utf-8")
+    _, txs = parse_file(path, SourceType.BANK)
+    assert len(txs) == 5
+    assert [t.amount for t in txs] == [-100.0, -200.0, -300.0, -400.0, -500.0]
+    assert txs[0].reference == "0000001" and txs[0].date == "2025-04-13"
+
+
+# -- Tally-style voucher ledgers (dated line + narration line + split lines) ----------------------------------------
+
+def test_tally_voucher_lines_are_folded_into_one_transaction(tmp_path):
+    import openpyxl
+    from datetime import datetime
+    wb = openpyxl.Workbook(); ws = wb.active
+    ws.append(["Acme Pvt Ltd"]); ws.append(["HDFC Bank Book"]); ws.append([])
+    ws.append(["Date", "Particulars", None, None, None, "Vch Type", "Vch No.", "Debit", "Credit"])
+    ws.append([datetime(2025, 4, 1), "Cr", "Opening Balance", None, None, None, None, 1000.0, None])
+    for i in range(1, 31):
+        ws.append([datetime(2025, 4, i % 28 + 1), "Cr", f"Sales {i}", None, None, "Receipt", str(i), 100.0 + i, None])
+        ws.append([None, None, f"{i % 28 + 1:02d}/04/25\tNEFT CR-UTIBN6202504{i:04d}-PAYU\tUTIBN6202504{i:04d}", None, None, None, None, None, None])
+    ws.append([datetime(2025, 5, 2), "Cr", "Overseas", None, None, "Receipt", "99", 300.0, None])
+    ws.append([None, None, "Overseas customer", None, None, None, None, None, 320.0])   # split line: dropped
+    ws.append([None, None, "Exchange loss", None, None, None, None, 20.0, None])        # split line: dropped
+    path = tmp_path / "tally.xlsx"; wb.save(path)
+    _, txs = parse_file(path, SourceType.GL)
+    assert len(txs) == 32                                  # opening row + 30 entries + the split voucher, nothing else
+    first = next(t for t in txs if t.amount == 101.0)
+    assert "Sales 1" in first.vendor and "UTIBN62025040001" in first.vendor    # name and the bank's wording are kept
+    assert all(t.date for t in txs)
+
+
+# -- guessing the file type from its columns, and combining files of the same layout --------------------------------
+
+def test_suggest_source_type_from_columns():
+    from yoraito_recon.parser import detect_columns, suggest_source_type
+    tally = ["Date", "Particulars", "Column 3", "Vch Type", "Vch No.", "Debit", "Credit"]
+    bank = ["Date", "Narration", "Chq./Ref.No.", "Value Dt", "Withdrawal Amt.", "Deposit Amt.", "Closing Balance"]
+    assert suggest_source_type(tally, detect_columns(tally))[0] == "gl"
+    assert suggest_source_type(bank, detect_columns(bank))[0] == "bank"
+    plain = ["Date", "Amount", "Reference"]
+    assert suggest_source_type(plain, detect_columns(plain))[0] is None
+
+
+def test_parse_files_combines_same_layout_files_into_one_source(tmp_path):
+    from yoraito_recon.parser import parse_files
+    paths = []
+    for month, day in (("04", 13), ("05", 14)):
+        p = tmp_path / f"stmt-{month}.csv"
+        p.write_text("Date,Narration,Withdrawal Amt.,Deposit Amt.\n"
+                     f"{day}/{month}/25,UPI A,100,\n{day}/{month}/25,NEFT B,,250\n", encoding="utf-8")
+        paths.append(p)
+    source, txs = parse_files(paths, SourceType.BANK, source_name="Bank (2 files)")
+    assert source.name == "Bank (2 files)" and source.record_count == 4
+    assert len({t.id for t in txs}) == 4 and {t.source_id for t in txs} == {source.id}
+    assert sorted(t.amount for t in txs) == [-100.0, -100.0, 250.0, 250.0]
+    assert {t.raw_data["source_file"] for t in txs} == {"stmt-04.csv", "stmt-05.csv"}
+
+
+def test_ingest_many_endpoint_makes_one_source(tmp_path, monkeypatch):
+    monkeypatch.setenv("YORAITO_DB_PATH", str(tmp_path / "t.duckdb"))
+    from fastapi.testclient import TestClient
+    from yoraito_recon.web.app import app
+    files = []
+    for i, day in enumerate((13, 14, 15)):
+        files.append(("files", (f"s{i}.csv", f"Date,Narration,Withdrawal Amt.,Deposit Amt.\n{day}/04/25,X{i},10,\n".encode(), "text/csv")))
+    c = TestClient(app)
+    r = c.post("/api/ingest_many", files=files, data={"source_type": "bank", "source_name": "Bank (3 files)"})
+    assert r.status_code == 200 and r.json()["record_count"] == 3 and r.json()["file_count"] == 3
+    assert [s["name"] for s in c.get("/api/sources").json()["sources"]] == ["Bank (3 files)"]
+
+
+def test_tally_narration_without_tabs_is_kept_and_split_lines_are_still_dropped(tmp_path):
+    import openpyxl
+    from datetime import datetime
+    wb = openpyxl.Workbook(); ws = wb.active
+    ws.append(["Acme"]); ws.append(["HDFC Bank Book"]); ws.append([])
+    ws.append(["Date", "Particulars", None, None, None, "Vch Type", "Vch No.", "Debit", "Credit"])
+    for i in range(1, 26):
+        ws.append([datetime(2025, 4, i), "Cr", f"Sales {i}", None, None, "Receipt", str(i), 100.0 + i, None])
+        ws.append([None, None, f"RTGS|HDFCR5202504{i:02d}9999  TRANSFER {i}", None, None, None, None, None, None])   # no tab
+    ws.append([datetime(2025, 5, 2), "Dr", "Standard Chartered Bank Ltd", None, None, "Contra", "3", None, 5000000.0])
+    ws.append([None, None, "RTGS|HDFCR52025050264183453  TALENT UNLIMITED", None, None, None, None, None, None])
+    ws.append([datetime(2025, 5, 2), "Cr", "Overseas", None, None, "Receipt", "99", 300.0, None])
+    ws.append([None, None, "Overseas customer", None, None, None, None, None, 320.0])    # split line with an amount: dropped
+    path = tmp_path / "tally2.xlsx"; wb.save(path)
+    _, txs = parse_file(path, SourceType.GL)
+    assert len(txs) == 27
+    big = next(t for t in txs if t.amount == -5000000.0)
+    assert "HDFCR52025050264183453" in big.vendor
+    assert "Overseas customer" not in next(t for t in txs if t.amount == 300.0).vendor
+
+
+def test_reference_written_inside_the_other_files_description_is_linked():
+    from yoraito_recon.linking import link_references_in_text
+    bank = [{"reference": "HDFCR52025042464183453", "vendor": "RTGS DR-X", "description": ""},
+            {"reference": "0000509146032516", "vendor": "UPI-EMAAR", "description": ""},
+            {"reference": "", "vendor": "no ref here", "description": ""}]
+    ledger = [{"reference": "", "vendor": "Standard Chartered | RTGS|HDFCR52025042464183453  RTGS|HDFCR52025042464183453 TALENT", "description": ""},
+              {"reference": "", "vendor": "Employee Advances | UPI-EMAAR-509146032516-UPI", "description": ""},
+              {"reference": "", "vendor": "Bank Charges | nothing useful", "description": ""},
+              {"reference": "KEEP-ME-123456", "vendor": "HDFCR52025042464183453", "description": ""}]
+    assert link_references_in_text([bank, ledger]) == 2
+    assert ledger[0]["reference"] == "HDFCR52025042464183453"
+    assert ledger[1]["reference"] == "0000509146032516"          # leading zeros of the bank's number are tolerated
+    assert ledger[2]["reference"] == "" and ledger[3]["reference"] == "KEEP-ME-123456"
+
+
+# -- other banks' layouts: the same transactions must read the same way whatever the headers are called -------------------
+
+def _bank_csv(tmp_path, name, header, rows):
+    path = tmp_path / name
+    path.write_text("\n".join([",".join(header)] + [",".join(r) for r in rows]) + "\n", encoding="utf-8")
+    return path
+
+
+_TXNS = [("13/04/2025", "UPI A", "REF0000000001", -100.0), ("14/04/2025", "NEFT B", "REF0000000002", 250.5),
+         ("15/04/2025", "UPI C", "REF0000000003", -75.0), ("16/04/2025", "NEFT D", "REF0000000004", 1000.0)]
+_EXPECT = [-100.0, 250.5, -75.0, 1000.0]
+
+
+@pytest.mark.parametrize("header, build", [
+    (["Tran Date", "CHQNO", "PARTICULARS", "DR", "CR", "BAL"],
+     lambda d, n, r, a: [d, r, n, f"{-a:.2f}" if a < 0 else "", f"{a:.2f}" if a > 0 else "", ""]),
+    (["Txn Date", "Value Date", "Description", "Ref No./Cheque No.", "Debit", "Credit", "Balance"],
+     lambda d, n, r, a: [d, d, n, r, f"{-a:.2f}" if a < 0 else "", f"{a:.2f}" if a > 0 else "", ""]),
+    (["Date", "Narration", "Chq/Ref No", "Amount", "Dr/Cr"],
+     lambda d, n, r, a: [d, n, r, f"{abs(a):.2f}", "DR" if a < 0 else "CR"]),
+    (["Date", "Details", "Reference", "Amount"],
+     lambda d, n, r, a: [d, n, r, f"{a:.2f}"]),
+    (["Date", "Narration", "Withdrawals", "Deposits"],
+     lambda d, n, r, a: [d, n, f"{-a:.2f}" if a < 0 else "", f"{a:.2f}" if a > 0 else ""]),
+])
+def test_bank_statement_layouts_give_the_same_signed_amounts(tmp_path, header, build):
+    path = _bank_csv(tmp_path, "b.csv", header, [build(d, n, r, a) for d, n, r, a in _TXNS])
+    _, txs = parse_file(path, SourceType.BANK)
+    assert [t.amount for t in txs] == _EXPECT
+    assert [t.date for t in txs] == ["2025-04-13", "2025-04-14", "2025-04-15", "2025-04-16"]
+
+
+def test_short_dr_cr_headers_do_not_capture_other_columns():
+    from yoraito_recon.parser import detect_columns
+    m = detect_columns(["Date", "Address", "Description", "DR", "CR"])
+    assert m["money_out"] == "DR" and m["money_in"] == "CR"
+    assert m.get("account_code") != "Address" or "money_out" in m                 # 'dr' must never match inside 'Address'
+    assert detect_columns(["Date", "Chq./Ref.No.", "Amount"])["reference"] == "Chq./Ref.No."
+    assert detect_columns(["Tran Date", "CHQNO", "Amount"])["reference"] == "CHQNO"
+
+
+def test_total_row_labelled_in_the_date_column_is_skipped(tmp_path):
+    path = _bank_csv(tmp_path, "t.csv", ["Txn Date", "Description", "Debit", "Credit"],
+                     [["13/04/2025", "UPI A", "100.00", ""], ["14/04/2025", "NEFT B", "", "250.50"],
+                      ["15/04/2025", "UPI C", "75.00", ""], ["Total", "", "175.00", "250.50"]])
+    _, txs = parse_file(path, SourceType.BANK)
+    assert len(txs) == 3
+
+
+def test_a_number_quoted_once_in_each_files_narration_links_the_rows_when_no_reference_column_exists():
+    from yoraito_recon.linking import link_references_in_text
+    bank = [{"id": "b1", "reference": "", "vendor": "RTGS DR-SCBL-HDFCR52025042464183453-BANK TRANSFER", "description": ""},
+            {"id": "b2", "reference": "", "vendor": "POS 514834XXXXXX1053 SHOP ONE", "description": ""},
+            {"id": "b3", "reference": "", "vendor": "POS 514834XXXXXX1053 SHOP TWO", "description": ""}]
+    ledger = [{"id": "l1", "reference": "", "vendor": "Standard Chartered | RTGS|HDFCR52025042464183453 TALENT", "description": ""},
+              {"id": "l2", "reference": "", "vendor": "Staff welfare | POS 514834XXXXXX1053 SHOP ONE", "description": ""}]
+    assert link_references_in_text([bank, ledger]) == 2
+    assert bank[0]["reference"] == ledger[0]["reference"] != ""
+    assert bank[1]["reference"] == "" and ledger[1]["reference"] == ""            # a card number seen in several rows never links

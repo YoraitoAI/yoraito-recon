@@ -43,7 +43,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="cmd")
 
     ing = sub.add_parser("ingest", parents=[common], help="Import a source file")
-    ing.add_argument("file", help="CSV, Excel (.xlsx), or text-based PDF file")
+    ing.add_argument("file", help="CSV, Excel (.xlsx/.xls), or text-based PDF file")
     ing.add_argument("--type", default="gl", choices=["gl", "bank", "subledger", "processor"])
     ing.add_argument("--source-name", default=None)
 
