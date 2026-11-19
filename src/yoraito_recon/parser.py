@@ -1,6 +1,6 @@
 """Data ingestion and column auto-detection for yoraito-recon.
 
-CSV, Excel (.xlsx) and text-based PDF tables are all reduced to the same table shape (headers + row dicts) by
+CSV, Excel (.xlsx / legacy .xls) and text-based PDF tables are all reduced to the same table shape (headers + row dicts) by
 ``read_table`` and then converted to ``Transaction`` objects by one shared function, so every format gets
 identical date/amount handling. Real-world exports are messy, so the reader copes with:
 
@@ -38,11 +38,12 @@ COLUMN_PATTERNS = {
     "amount": ["amount", "transaction amount", "net amount", "booking value", "debit", "credit", "value", "sum", "total"],
     "gross_amount": ["gross amount", "gross value", "amount paid", "gross"],
     "money_out": ["withdrawal amt", "withdrawl amt", "withdrawal amount", "withdrawal", "withdrawl", "withdraw",
-                  "paid out", "money out"],
-    "money_in": ["deposit amt", "deposit amount", "deposit", "paid in", "money in"],
+                  "withdrawals", "wdl amt", "dr amount", "dr amt", "debits", "paid out", "money out", "dr"],
+    "money_in": ["deposit amt", "deposit amount", "deposit", "deposits", "dep amt", "cr amount", "cr amt", "credits",
+                 "paid in", "money in", "cr"],
     "reference": ["reference", "reference no", "reference number", "ref", "ref no", "invoice", "invoice no",
                   "invoice number", "deal id", "booking id", "order id", "txn id", "transaction id", "utr", "utr no",
-                  "payment id", "doc no", "document", "check", "cheque", "voucher"],
+                  "payment id", "doc no", "document", "check", "cheque", "chq", "instrument no", "voucher"],
     "vendor": ["vendor", "payee", "supplier", "customer name", "customer", "name", "counterparty", "merchant"],
     "account_code": ["account", "account code", "gl account", "acct", "account no"],
     "account_name": ["account name", "account description"],
@@ -57,6 +58,10 @@ FIELD_LABELS = {
     "reference": "Reference / ID", "vendor": "Name / vendor", "description": "Description", "settlement_date": "Settlement date",
     "gross_amount": "Gross amount (before fees)", "currency": "Currency", "account_code": "Account code", "account_name": "Account name",
 }
+
+
+_WHOLE_WORD_ONLY = {"dr", "cr"}   # too short to be a fragment: "dr" must not match "address", "cr" must not match "description"
+_DATE_WORDS = {"date", "dt"}      # header words that mean "this is a date column" (e.g. HDFC "Value Dt")
 
 
 def _norm(header: Any) -> str:
@@ -90,12 +95,18 @@ def detect_columns(headers: list[str]) -> dict[str, str]:
         date_field = field_name in ("date", "settlement_date")
         for pattern in patterns:
             # a loose rule such as 'value' must not take a date column ('Value Date') as the amount
-            hit = next((h for h, n in cleaned if h not in used and pattern in n
-                        and (date_field or "date" not in n.split())), None)
+            hit = next((h for h, n in cleaned if h not in used
+                        and (pattern in n.split() if pattern in _WHOLE_WORD_ONLY else pattern in n)
+                        and (date_field or not _DATE_WORDS.intersection(n.split()))), None)
             if hit is not None:
                 mapping[field_name] = hit
                 used.add(hit)
                 break
+
+    # Bank statements: separate Withdrawal / Deposit columns ARE the amount. A loosely matched 'amount' (e.g. 'Closing
+    # Balance'-style or 'Value ...' columns) must not override them.
+    if mapping.get("money_out") and mapping.get("money_in") and "amount" in mapping             and _norm(mapping["amount"]) not in COLUMN_PATTERNS["amount"]:
+        del mapping["amount"]
 
     return mapping
 
@@ -237,6 +248,22 @@ def _make_source_id(path: Path) -> str:
     return f"src_{stem}_{_file_hash(path)[:8]}"
 
 
+_CREDIT_WORDS = {"cr", "credit", "c", "deposit"}
+_DEBIT_WORDS = {"dr", "debit", "d", "withdrawal"}
+
+
+def _find_direction_column(headers: list[str], rows: list[dict], exclude: set[str]) -> str | None:
+    """A column that only says Dr / Cr (or Debit / Credit) for each row, next to a single unsigned amount column."""
+    for h in headers:
+        if h in exclude:
+            continue
+        values = [_text(r.get(h)).lower() for r in rows if _text(r.get(h))]
+        if len(values) >= 3 and len(values) >= 0.5 * len(rows) and \
+                all(v in _CREDIT_WORDS or v in _DEBIT_WORDS for v in values):
+            return h
+    return None
+
+
 def _find_debit_credit(headers: list[str]) -> tuple[str | None, str | None]:
     debit = next((h for h in headers if "debit" in str(h).lower()), None)
     credit = next((h for h in headers if "credit" in str(h).lower() and h != debit), None)
@@ -266,6 +293,10 @@ def _rows_to_transactions(path: Path, source_type: SourceType, headers: list[str
     use_debit_credit = (not use_out_in) and bool(
         debit_col and credit_col and mapping.get("amount") in (None, debit_col, credit_col))
 
+    type_col = None
+    if not use_out_in and not use_debit_credit and mapping.get("amount"):
+        type_col = _find_direction_column(headers, rows, exclude=set(mapping.values()))
+
     transactions: list[Transaction] = []
     bad_amounts = bad_dates = skipped_totals = skipped_blank = 0
 
@@ -277,7 +308,8 @@ def _rows_to_transactions(path: Path, source_type: SourceType, headers: list[str
         if "vendor" not in mapping:
             vendor = description  # no vendor column: the description is the best counterparty text we have
 
-        if not date_text and any(_TOTAL_ROW.match(t) for t in (reference, vendor, description) if t):
+        labels = [t for t in (reference, vendor, description, _text(cell(row, "date"))) if t]
+        if (not date_text or not _is_iso_date(date_text)) and any(_TOTAL_ROW.match(t) for t in labels):
             skipped_totals += 1
             continue
 
@@ -294,6 +326,12 @@ def _rows_to_transactions(path: Path, source_type: SourceType, headers: list[str
             ok = ok1 and ok2
         else:
             amount, ok = parse_amount(cell(row, "amount"))
+            if type_col:
+                kind = _text(row.get(type_col)).lower()
+                if kind in _CREDIT_WORDS or kind in _DEBIT_WORDS:
+                    is_credit = kind in _CREDIT_WORDS
+                    positive = is_credit if bank_like else not is_credit      # bank: credit = deposit; ledger: debit = receipt
+                    amount = abs(amount) if positive else -abs(amount)
 
         if (not date_text or not _is_iso_date(date_text)) and ok and amount == 0:
             skipped_blank += 1          # header/footer/summary lines ("Opening Balance: ...") carry no date or amount
@@ -337,6 +375,9 @@ def _rows_to_transactions(path: Path, source_type: SourceType, headers: list[str
         warnings.append(f"{skipped_totals} 'Total' row(s) were skipped.")
     if skipped_blank:
         warnings.append(f"{skipped_blank} row(s) with no date and no amount (headers, footers, summaries) were skipped.")
+    if type_col:
+        warnings.append(f"Amount sign is taken from the '{type_col}' column "
+                        + ("(Cr = deposit, Dr = withdrawal)." if bank_like else "(Dr = receipt, Cr = payment)."))
     if use_out_in:
         warnings.append("Amount = money in minus money out (deposits positive, withdrawals negative).")
     elif use_debit_credit:
@@ -387,12 +428,32 @@ def _unique_headers(cells: list[Any]) -> list[str]:
     return out
 
 
+_SEPARATOR_CELL = re.compile(r"^[\s*=_~#\-]{3,}$")
+
+
+def _is_separator_row(raw: list[Any]) -> bool:
+    """A decorative line such as ``********  *****  ******`` (bank statements put one under the header)."""
+    cells = [str(c) for c in raw if c is not None and str(c).strip()]
+    return bool(cells) and all(_SEPARATOR_CELL.match(c) for c in cells)
+
+
+# Where the transactions end and the statement's own totals / legal footer begin.
+_END_OF_DATA = re.compile(r"^\W*(statement\s+summary|end\s+of\s+statement)", re.IGNORECASE)
+
+
+def _ends_data(raw: list[Any]) -> bool:
+    first = next((str(c) for c in raw if c is not None and str(c).strip()), "")
+    return bool(_END_OF_DATA.match(first))
+
+
 def _grid_to_table(grid: list[list[Any]], header: HeaderResult) -> tuple[list[str], list[dict]]:
     h_idx = header.row
     headers = _unique_headers(grid[h_idx])
     rows = []
     for raw in grid[h_idx + 1:]:
-        if _is_blank(raw):
+        if _ends_data(raw):
+            break
+        if _is_blank(raw) or _is_separator_row(raw):
             continue
         padded = list(raw) + [None] * (len(headers) - len(raw))
         rows.append(dict(zip(headers, padded)))
@@ -453,6 +514,86 @@ def _excel_grid(path: Path, sheet_name: str | None = None) -> tuple[list[list[An
         wb.close()
 
 
+def _xls_grid(path: Path, sheet_name: str | None = None) -> tuple[list[list[Any]], str]:
+    """Read a legacy binary Excel (.xls) sheet. Real date cells become ``datetime``; blank cells become ``None``."""
+    try:
+        import xlrd
+    except ImportError:  # pragma: no cover
+        raise ImportError("xlrd is required to read .xls files. Install: pip install xlrd") from None
+
+    book = xlrd.open_workbook(str(path), on_demand=True)
+    try:
+        sheet = book.sheet_by_name(sheet_name) if sheet_name else book.sheet_by_index(0)
+        grid: list[list[Any]] = []
+        for r in range(sheet.nrows):
+            row: list[Any] = []
+            for cell in sheet.row(r):
+                if cell.ctype in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK):
+                    row.append(None)
+                elif cell.ctype == xlrd.XL_CELL_DATE:
+                    try:
+                        row.append(xlrd.xldate.xldate_as_datetime(cell.value, book.datemode))
+                    except Exception:
+                        row.append(cell.value)
+                elif cell.ctype == xlrd.XL_CELL_BOOLEAN:
+                    row.append(bool(cell.value))
+                elif cell.ctype == xlrd.XL_CELL_ERROR:
+                    row.append(None)
+                else:
+                    row.append(cell.value)
+            grid.append(row)
+        return grid, sheet.name
+    finally:
+        book.release_resources()
+
+
+# --------------------------------------------------------------------------
+# Voucher-style ledgers (Tally "Ledger Vouchers" exports)
+# --------------------------------------------------------------------------
+# One entry spans several lines:   dated line  ->  Date | Cr/Dr | ledger name | ... | Vch type | Vch no | Debit | Credit
+#                                  narration   ->  (no date) the bank text, tab separated
+#                                  split lines ->  (no date) the other ledgers of a multi-line voucher, with amounts
+# The dated line already carries the net amount, so the narration is folded into it and the split lines are dropped.
+
+_DIRECTION = {"cr", "dr"}
+_LEADING_DATE = re.compile(r"^\s*\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\s*")
+
+
+def _collapse_voucher_rows(headers: list[str], rows: list[dict]) -> list[dict]:
+    if len(headers) < 4 or len(rows) < 20:
+        return rows
+    date_h = detect_columns(headers).get("date")
+    if date_h is None:
+        return rows
+    dir_h = next((h for h in headers if h != date_h
+                  and sum(1 for r in rows if _text(r.get(h)).lower() in _DIRECTION) >= 0.2 * len(rows)
+                  and all(_text(r.get(h)).lower() in _DIRECTION for r in rows if _text(r.get(h)) and _text(r.get(date_h)))), None)
+    if dir_h is None:
+        return rows
+    i = headers.index(dir_h)
+    if i + 1 >= len(headers):
+        return rows
+    name_h = headers[i + 1]
+    amount_hs = [h for h in headers if _norm(h) in ("debit", "credit", "debit amount", "credit amount", "amount")]
+
+    out: list[dict] = []
+    current: dict | None = None
+    for r in rows:
+        if _text(r.get(date_h)):                       # a dated line starts a new entry
+            current = dict(r)
+            current[dir_h] = _text(r.get(name_h))      # the ledger name is the useful text, not "Cr"/"Dr"
+            out.append(current)
+            continue
+        text = _text(r.get(name_h)) or _text(r.get(dir_h))
+        has_amount = any(_text(r.get(h)) for h in amount_hs)
+        if current is not None and text and not has_amount:   # narration line: the bank's own wording and reference numbers
+            narration = _LEADING_DATE.sub("", text.replace("\t", " ")).strip()
+            current[dir_h] = f"{current[dir_h]} | {narration}".strip(" |")
+        # a line with an amount is another ledger of a split voucher: the dated line already carries the net amount
+    return out
+
+
+
 def read_table_ex(path: Path, sheet_name: str | None = None) -> tuple[list[str], list[dict], HeaderResult]:
     """Read any supported file into ``(headers, rows, header_result)``. The header row is found by the ensemble
     detector in :mod:`yoraito_recon.header_detector`, so account-detail blocks above the table are skipped."""
@@ -461,20 +602,22 @@ def read_table_ex(path: Path, sheet_name: str | None = None) -> tuple[list[str],
     if suffix == ".pdf":
         headers, rows = _pdf_table(path)
         return headers, rows, HeaderResult(0, "high")
-    if suffix == ".xls":
-        raise ValueError("Legacy .xls files not supported. Save as .xlsx first.")
     if suffix == ".csv":
         grid = _csv_grid(path)
         kwargs = {"csv_path": str(path)}
     elif suffix == ".xlsx":
         grid, title = _excel_grid(path, sheet_name)
         kwargs = {"xlsx_path": str(path), "sheet_name": title}
+    elif suffix == ".xls":
+        grid, _title = _xls_grid(path, sheet_name)
+        kwargs = {}
     else:
         raise ValueError(f"Unsupported file format: {suffix}")
     if not grid or all(_is_blank(r) for r in grid):
         raise ValueError("The file is empty.")
     header = detect_header_row(grid, detect_columns, **kwargs)
     headers, rows = _grid_to_table(grid, header)
+    rows = _collapse_voucher_rows(headers, rows)
     return headers, rows, header
 
 
@@ -491,10 +634,43 @@ def read_table(path: Path, sheet_name: str | None = None) -> tuple[list[str], li
 def parse_file(path: Path, source_type: SourceType = SourceType.GL,
                column_mapping: dict[str, str] | None = None,
                sheet_name: str | None = None) -> tuple[Source, list[Transaction]]:
-    """Parse a file (CSV, .xlsx or text PDF) into a Source and its Transactions."""
+    """Parse a file (CSV, .xlsx, .xls or text PDF) into a Source and its Transactions."""
     path = Path(path)
     headers, rows, _ = read_table_ex(path, sheet_name)
     return _rows_to_transactions(path, source_type, headers, rows, column_mapping)
+
+
+def parse_files(paths: list[Path], source_type: SourceType = SourceType.GL,
+                column_mapping: dict[str, str] | None = None,
+                source_name: str | None = None) -> tuple[Source, list[Transaction]]:
+    """Parse several files with the same layout (e.g. one bank statement per month) into ONE source."""
+    paths = [Path(p) for p in paths]
+    if len(paths) == 1:
+        source, txs = parse_file(paths[0], source_type, column_mapping)
+        if source_name:
+            source.name = source_name
+        return source, txs
+    parts = [(p, *parse_file(p, source_type, column_mapping)) for p in paths]
+    digest = hashlib.sha1("|".join(sorted(src.id for _, src, _ in parts)).encode()).hexdigest()[:8]
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", source_name or "combined").strip("_") or "combined"
+    source_id = f"src_{stem}_{digest}"
+    transactions: list[Transaction] = []
+    for path, _src, txs in parts:
+        for t in txs:
+            t.source_id = source_id
+            t.id = f"txn_{source_id}_{len(transactions)}"
+            t.raw_data = {**t.raw_data, "source_file": path.name}
+            transactions.append(t)
+    first = parts[0][1]
+    warnings = []
+    for _, src, _ in parts:
+        for w in src.warnings:
+            if w not in warnings:
+                warnings.append(w)
+    source = Source(id=source_id, name=source_name or f"{len(paths)} files", type=source_type,
+                    file_path=str(paths[0]), record_count=len(transactions), imported_at=datetime.now().isoformat(),
+                    column_mapping=first.column_mapping, warnings=warnings)
+    return source, transactions
 
 
 def parse_csv(path: Path, source_type: SourceType = SourceType.GL,
@@ -514,6 +690,19 @@ def parse_pdf(path: Path, source_type: SourceType = SourceType.GL,
               column_mapping: dict[str, str] | None = None) -> tuple[Source, list[Transaction]]:
     """Parse a text-based PDF containing tables. (Scanned PDFs need OCR, which is not implemented.)"""
     return parse_file(Path(path), source_type, column_mapping)
+
+
+def suggest_source_type(headers: list[str], mapping: dict[str, str]) -> tuple[str | None, str]:
+    """Guess from the CONTENT (not the file name) whether a table is a ledger or a bank statement.
+
+    A Tally / accounting-package export has voucher columns ('Vch Type', 'Vch No.'); a bank statement has separate
+    withdrawal / deposit columns. Returns ``(type, why)`` or ``(None, '')`` when it can't tell."""
+    names = [_norm(h) for h in headers if h is not None]
+    if any(n.startswith("vch ") or n in ("voucher type", "voucher no", "voucher number") for n in names):
+        return "gl", "it has voucher columns (Vch Type / Vch No.), like an accounting-package ledger such as Tally"
+    if mapping.get("money_out") and mapping.get("money_in"):
+        return "bank", "it has separate Withdrawal and Deposit columns, like a bank statement"
+    return None, ""
 
 
 def preview_file(path: Path, source_type: SourceType = SourceType.GL,
@@ -544,4 +733,6 @@ def preview_file(path: Path, source_type: SourceType = SourceType.GL,
                   "credits": sum(1 for t in txns if t.amount > 0), "debits": sum(1 for t in txns if t.amount < 0),
                   "zero_amounts": sum(1 for t in txns if t.amount == 0)},
         "warnings": source.warnings,
+        "suggested_type": suggest_source_type(headers, detected)[0],
+        "suggested_reason": suggest_source_type(headers, detected)[1],
     }

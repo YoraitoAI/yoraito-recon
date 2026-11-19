@@ -23,6 +23,7 @@
   .badge { display:inline-block; padding:2px 9px; border-radius:10px; font-size:.72rem; background:#e9ecef; color:#333; }
   .badge.on { background:var(--ok-bg); color:var(--ok); } .badge.off { background:var(--warn-bg); color:var(--warn); }
   main { flex:1; min-width:0; padding:26px 30px 60px; max-width:1280px; }
+  .page-head { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
   h1 { font-size:1.6rem; } .lead { color:var(--muted); margin:4px 0 18px; max-width:780px; }
   /* cards */
   .card { background:var(--card); border-radius:12px; padding:20px; margin-bottom:18px; box-shadow:0 1px 3px rgba(20,23,43,.07); }
@@ -135,7 +136,7 @@
   <main>
     <!-- ===================== RECONCILE PAGE ===================== -->
     <section id="page-reconcile" hidden>
-      <h1>Reconcile</h1>
+      <div class="page-head"><h1>Reconcile</h1><button class="btn" id="btn-new" hidden title="Clear the current files and start a fresh reconciliation. Saved runs stay in History.">＋ New reconciliation</button></div>
       <p class="lead">Compare two or more lists of transactions (for example your ledger and your bank statement). We pair up the ones that agree and flag the rest for you to review.</p>
 
       <details class="help" id="help">
@@ -157,9 +158,9 @@
         <p class="sub">Drop two or more files below. Pick what each one is — we guess from the file name.</p>
         <div class="drop" id="drop" tabindex="0" role="button" aria-label="Choose files to upload">
           <b>Drop files here</b> or click to browse
-          <p>CSV, Excel (.xlsx) or text-based PDF · up to 50 MB each · needs a date and an amount column</p>
+          <p>CSV, Excel (.xlsx / .xls) or text-based PDF · up to 50 MB each · needs a date and an amount column</p>
         </div>
-        <input type="file" id="file-input" accept=".csv,.xlsx,.pdf" multiple hidden>
+        <input type="file" id="file-input" accept=".csv,.xlsx,.xls,.pdf" multiple hidden>
         <div class="staged" id="staged"></div>
         <div id="staged-actions" class="row" style="margin-top:10px" hidden>
           <button class="btn" id="btn-upload">Upload files</button>
@@ -196,6 +197,7 @@
         </div>
         <div class="row" style="margin-top:12px;align-items:center">
           <label class="check"><input type="checkbox" id="ignore-sign"> Ignore the +/− sign <span class="hint">(use when a ledger credit is the bank's debit)</span></label>
+          <label class="check"><input type="checkbox" id="period-scope" checked> Only compare the dates every file covers <span class="hint">(use when one file spans more months than another, e.g. a ledger for the year against one month of bank statement)</span></label>
           <span style="flex:1"></span>
           <button class="btn big" id="btn-match" disabled>Run matching</button>
         </div>
@@ -531,9 +533,11 @@ const usedTypes = () => new Set([...state.sources.map(s => s.type), ...staged.ma
 
 function guessType(name) {
   const n = name.toLowerCase();
-  const by = /bank|statement|stmt/.test(n) ? 'bank' : /sub[-_ ]?ledger|aging|ageing/.test(n) ? 'subledger'
+  const by = /sub[-_ ]?ledger|aging|ageing/.test(n) ? 'subledger'
+    : /tally|quickbooks|zoho books|(^|[^a-z])gl([^a-z]|$)|general ledger|books|journal|vouchers?/.test(n) ? 'gl'
+    : /bank|statement|stmt/.test(n) ? 'bank'
     : /stripe|paypal|razorpay|processor|payout|settlement|square/.test(n) ? 'processor'
-    : /(^|[^a-z])gl([^a-z]|$)|ledger|books|journal/.test(n) ? 'gl' : null;
+    : /ledger/.test(n) ? 'gl' : null;
   const used = usedTypes();
   if (by && !used.has(by)) return by;
   return ['gl', 'bank', 'subledger', 'processor'].find(t => !used.has(t)) || by || 'gl';
@@ -554,9 +558,9 @@ function defaultName(file, type) {
 }
 
 function addStaged(files) {
-  const ok = /\.(csv|xlsx|pdf)$/i;
+  const ok = /\.(csv|xlsx|xls|pdf)$/i;
   for (const f of files) {
-    if (!ok.test(f.name)) { toast(`“${f.name}” is not a CSV, Excel (.xlsx) or PDF file.`, true); continue; }
+    if (!ok.test(f.name)) { toast(`“${f.name}” is not a CSV, Excel (.xlsx / .xls) or PDF file.`, true); continue; }
     if (f.size > 50 * 1024 * 1024) { toast(`“${f.name}” is larger than 50 MB.`, true); continue; }
     const item = {file: f, type: guessType(f.name), name: '', nameAuto: true, error: '', preview: null, mapping: null, loading: false, open: false};
     item.name = defaultName(f, item.type);
@@ -571,6 +575,14 @@ async function loadPreview(s) {
   try {
     const r = await api('/api/preview', {method: 'POST', body: form({file: s.file, source_type: s.type, column_mapping: s.mapping ? JSON.stringify(s.mapping) : ''})});
     s.preview = r; s.mapping = {...r.mapping}; s.error = '';
+    if (r.suggested_type && r.suggested_type !== s.type && !s.typeTouched && !s.suggestedOnce) {
+      s.suggestedOnce = true;                      // the file's own columns beat the file name; re-read with the right sign rules
+      const was = SRC_LABEL[s.type];
+      s.type = r.suggested_type;
+      if (s.nameAuto) { s.name = ''; s.name = defaultName(s.file, s.type); }
+      s.note = `Set to “${SRC_LABEL[s.type]}” (was “${was}”) because ${r.suggested_reason}. Change it above if that is wrong.`;
+      return loadPreview(s);
+    }
     if (r.header_confidence === 'low' || r.warnings.some(w => !isInfoWarning(w))) s.open = true;
   } catch (err) { s.preview = null; s.error = err.message; }
   s.loading = false; renderStaged();
@@ -600,25 +612,47 @@ function renderStaged() {
   staged.forEach((s, i) => box.append(el('div', {class: 'staged-card'},
     el('div', {class: 'staged-row'},
       el('div', {class: 'fname'}, s.file.name, el('div', {class: 'hint'}, (s.file.size / 1024).toFixed(0) + ' KB')),
-      el('label', {}, 'This file is a', el('select', {onchange: e => { s.type = e.target.value; if (s.nameAuto) { s.name = ''; s.name = defaultName(s.file, s.type); } loadPreview(s); }},
+      el('label', {}, 'This file is a', el('select', {onchange: e => { s.type = e.target.value; s.typeTouched = true; s.note = ''; if (s.nameAuto) { s.name = ''; s.name = defaultName(s.file, s.type); } loadPreview(s); }},
         Object.entries(SRC_LABEL).map(([v, l]) => el('option', {value: v, selected: s.type === v}, l)))),
       el('label', {}, 'Display name', el('input', {type: 'text', value: s.name, maxlength: 80, oninput: e => { s.name = e.target.value; s.nameAuto = false; }})),
       el('button', {class: 'btn sec small', onclick: () => { staged.splice(i, 1); renderStaged(); }}, 'Remove'),
-      s.error ? el('div', {class: 'err'}, '⚠ ' + s.error) : null),
+      s.error ? el('div', {class: 'err'}, '⚠ ' + s.error) : null,
+      s.note ? el('div', {class: 'hint', style: 'grid-column:1/-1'}, 'ℹ ' + s.note) : null,
+      groupHint(s)),
     previewPanel(s))));
   $('staged-actions').hidden = staged.length === 0;
+  if (state) $('btn-new').hidden = !(state.sources.length || staged.length);
   $('btn-upload').disabled = staged.some(s => s.loading);
 }
 
+// Files of the same type with the same columns (e.g. one bank statement per month) are combined into ONE source.
+const groupKey = s => s.preview ? `${s.type}|${s.preview.headers.join('')}` : null;
+function groupOf(s) { const k = groupKey(s); return k ? staged.filter(x => groupKey(x) === k) : [s]; }
+function groupHint(s) {
+  const g = groupOf(s);
+  return g.length > 1 && g[0] === s
+    ? el('div', {class: 'hint', style: 'grid-column:1/-1'}, `ℹ These ${g.length} files have the same layout, so they will be combined into one “${SRC_LABEL[s.type]}” source.`) : null;
+}
+
 async function uploadStaged() {
-  const remaining = [];
+  const seen = new Set(), remaining = [];
   for (const s of staged) {
+    if (seen.has(s)) continue;
+    const g = groupOf(s); g.forEach(x => seen.add(x));
     try {
-      const r = await api('/api/ingest', {method: 'POST', body: form({file: s.file, source_type: s.type, source_name: s.name,
-        column_mapping: s.mapping ? JSON.stringify(s.mapping) : ''})});
+      let r;
+      if (g.length === 1) {
+        r = await api('/api/ingest', {method: 'POST', body: form({file: s.file, source_type: s.type, source_name: s.name,
+          column_mapping: s.mapping ? JSON.stringify(s.mapping) : ''})});
+      } else {
+        const fd = form({source_type: s.type, column_mapping: s.mapping ? JSON.stringify(s.mapping) : '',
+          source_name: g.every(x => x.nameAuto) ? `${SRC_LABEL[s.type]} (${g.length} files)` : s.name});
+        g.forEach(x => fd.append('files', x.file));
+        r = await api('/api/ingest_many', {method: 'POST', body: fd});
+      }
       lastIngest[r.source_id] = r;
       toast(`Added ${r.source_name}: ${r.record_count} rows` + (r.already_imported ? ' (this exact file was already added)' : ''));
-    } catch (err) { s.error = err.message; remaining.push(s); }
+    } catch (err) { g.forEach(x => { x.error = err.message; remaining.push(x); }); }
   }
   staged = remaining; renderStaged(); await refresh();
 }
@@ -665,10 +699,31 @@ function renderReconcile() {
   $('btn-match').disabled = n < 2;
   $('run-hint').textContent = n < 2 ? 'Add at least two files in step 1 to enable matching.' : '';
   $('banner-stale').hidden = !s.stale;
+  $('btn-new').hidden = !(n || staged.length);
   renderResults();
 }
 
 async function refresh() { state = await api('/api/results'); renderReconcile(); }
+
+// Start over: the current files and results are cleared from the working area; saved runs stay in History.
+async function newReconciliation() {
+  const s = state.summary, hasFiles = state.sources.length > 0 || staged.length > 0;
+  if (!hasFiles) return;
+  const saved = s.has_run && !s.stale;
+  const text = saved
+    ? 'Your current reconciliation is already saved in History. The files and results on this page will be cleared so you can start a new one.'
+    : (s.has_run
+        ? 'You changed the files or settings since the last run, so those changes are not in History. The files on this page will be cleared; the last saved run stays in History.'
+        : 'Matching has not been run on these files yet, so nothing from this page will be saved. The files will be cleared. Anything already in History stays.');
+  if (!await dialog('Start a new reconciliation?', text, {okLabel: 'Start new', danger: !saved})) return;
+  try {
+    await api('/api/reset', {method: 'POST', body: form({confirm: 'yes', include_history: 'no'})});
+    staged = []; lastIngest = {}; $('run-name').value = '';
+    renderStaged(); await refresh(); await updateHistoryCount();
+    toast(saved ? 'Saved in History. Ready for a new reconciliation: add your files.' : 'Cleared. Ready for a new reconciliation: add your files.');
+    window.scrollTo({top: 0, behavior: 'smooth'});
+  } catch (err) { toast(err.message, true); }
+}
 
 async function deleteSource(s) {
   if (!await dialog('Remove this file?', `“${s.name}” and its rows will be removed from the current reconciliation. Previous results in History are kept.`, {okLabel: 'Remove', danger: true})) return;
@@ -685,7 +740,8 @@ function setupReconcile() {
   for (const ev of ['dragleave', 'drop']) drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); });
   drop.addEventListener('drop', e => addStaged([...e.dataTransfer.files]));
   $('btn-upload').addEventListener('click', ev => busy(ev.currentTarget, 'Uploading…', uploadStaged));
-  $('btn-clear-staged').addEventListener('click', () => { staged = []; renderStaged(); });
+  $('btn-clear-staged').addEventListener('click', () => { staged = []; renderStaged(); renderReconcile(); });
+  $('btn-new').addEventListener('click', newReconciliation);
   document.querySelectorAll('[data-preset]').forEach(b => b.addEventListener('click', () => {
     const [a, d, v] = PRESETS[b.dataset.preset]; $('tol-amount').value = a; $('tol-date').value = d; $('tol-vendor').value = v; }));
   $('engine').addEventListener('change', () => { $('minprob-wrap').hidden = $('engine').value !== 'probabilistic'; });
@@ -700,7 +756,7 @@ function setupReconcile() {
   $('btn-match').addEventListener('click', ev => busy(ev.currentTarget, 'Matching…', async () => {
     try {
       state = await api('/api/match', {method: 'POST', body: form({amount_tolerance: $('tol-amount').value || 0, date_tolerance: $('tol-date').value || 0,
-        vendor_threshold: $('tol-vendor').value || 0, ignore_sign: $('ignore-sign').checked, name: $('run-name').value,
+        vendor_threshold: $('tol-vendor').value || 0, ignore_sign: $('ignore-sign').checked, period_scope: $('period-scope').checked, name: $('run-name').value,
         engine: $('engine').value, min_probability: $('min-prob').value || 0.7, totals_tolerance_pct: $('tol-totals').value || 0})});
       renderReconcile(); updateHistoryCount();
       toast(`Match rate ${state.summary.match_rate}% — ${state.summary.open_exceptions} open exception(s). Saved to History.`);
@@ -762,7 +818,7 @@ async function renderHistoryDetail(id) {
       el('a', {class: 'btn', href: `/api/history/${encodeURIComponent(id)}/excel`, download: ''}, '⬇ Download Excel')),
     el('div', {class: 'card'}, el('p', {class: 'muted'}, `Run on ${fmtDate(h.updated_at || h.created_at)}. This is a read-only record of how the reconciliation looked when it was run.`),
       el('dl', {class: 'kv'}, el('dt', {}, 'Files'), el('dd', {}, h.sources.map(s => el('div', {}, el('span', {class: 'tag ' + s.type}, SRC_LABEL[s.type] || s.type), `${s.file_name} · ${s.record_count} rows`))),
-        el('dt', {}, 'Settings'), el('dd', {}, `Amount ±${p.amount_tolerance} · Date ±${p.date_tolerance_days} day(s) · Name similarity ${p.vendor_threshold}` + (p.ignore_sign ? ' · ignoring +/− sign' : '') + (p.engine === 'probabilistic' ? ` · probabilistic pass (≥ ${p.min_probability})` : ''))),
+        el('dt', {}, 'Settings'), el('dd', {}, `Amount ±${p.amount_tolerance} · Date ±${p.date_tolerance_days} day(s) · Name similarity ${p.vendor_threshold}` + (p.ignore_sign ? ' · ignoring +/− sign' : '') + (p.period_scope ? ' · only the dates every file covers' : '') + (p.engine === 'probabilistic' ? ` · probabilistic pass (≥ ${p.min_probability})` : ''))),
       resultsView(h.results, histVS, {readonly: true, onChange: reload})));
 }
 

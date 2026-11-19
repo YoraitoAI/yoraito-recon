@@ -276,7 +276,8 @@ def build_workbook(results: dict, name: str = "Reconciliation", generated_for: s
         """-> (status, where, detail, fill)"""
         tid = t["id"]
         if tid in oos_ids:
-            return "Out of scope", "", "A direction no other file contains (e.g. bank withdrawals): not compared", _FILL["closed"]
+            return "Out of scope", "", ("Not compared: outside the dates every file covers, or a direction no other file contains "
+                                       "(e.g. bank withdrawals)"), _FILL["closed"]
         g = group_of.get(tid)
         leg = legs.get(tid, [])
         if g is not None or leg:
@@ -320,6 +321,8 @@ def build_workbook(results: dict, name: str = "Reconciliation", generated_for: s
         ("Matching engine", ("Rules + probabilistic (Splink), min probability " f"{params.get('min_probability')}")
          if params.get("engine") == "probabilistic" else "Rules"),
         ("Sign handling", "Ignore sign (absolute amounts)" if ignore_sign else "Signs must agree"),
+        ("Dates compared", "Only the dates every file covers (rows outside are not compared)" if params.get("period_scope")
+         else "All dates in every file"),
     ]
     r = 4
     for k, v in info:

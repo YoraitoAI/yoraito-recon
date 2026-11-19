@@ -12,7 +12,7 @@ import shutil
 import tempfile
 import threading
 import webbrowser
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import duckdb
@@ -145,6 +145,24 @@ def api_ingest(file: UploadFile = File(...), source_type: str = Form("gl"), sour
         return _run(workflow.ingest_file, store, path, source_type, source_name or None, mapping)
 
 
+@app.post("/api/ingest_many")
+def api_ingest_many(files: list[UploadFile] = File(...), source_type: str = Form("gl"), source_name: str = Form(""),
+                    column_mapping: str = Form("")):
+    """Several files with the same layout (e.g. one bank statement per month) become ONE source."""
+    mapping = None
+    if column_mapping.strip():
+        try:
+            mapping = json.loads(column_mapping)
+            if not isinstance(mapping, dict):
+                raise ValueError
+        except ValueError:
+            raise HTTPException(status_code=400, detail="column_mapping must be a JSON object")
+    with ExitStack() as stack:
+        paths = [stack.enter_context(_upload_to_disk(f)) for f in files]
+        with _store() as store:
+            return _run(workflow.ingest_files, store, paths, source_type, source_name or None, mapping)
+
+
 @app.post("/api/preview")
 def api_preview(file: UploadFile = File(...), source_type: str = Form("gl"), column_mapping: str = Form("")):
     """Show how a file would be read (nothing is saved): header row, column mapping, sample rows, stats, warnings."""
@@ -173,10 +191,11 @@ def api_delete_source(source_id: str):
 @app.post("/api/match")
 def api_match(amount_tolerance: float = Form(0.01), date_tolerance: int = Form(3),
               vendor_threshold: float = Form(0.8), ignore_sign: bool = Form(False), name: str = Form(""),
-              engine: str = Form("rules"), min_probability: float = Form(0.7), totals_tolerance_pct: float = Form(0.1)):
+              engine: str = Form("rules"), min_probability: float = Form(0.7), totals_tolerance_pct: float = Form(0.1),
+              period_scope: bool = Form(False)):
     with _store() as store:
         return _run(workflow.run_reconciliation, store, amount_tolerance, date_tolerance, vendor_threshold,
-                    ignore_sign, name, engine, min_probability, totals_tolerance_pct)
+                    ignore_sign, name, engine, min_probability, totals_tolerance_pct, period_scope)
 
 
 @app.get("/api/results")
