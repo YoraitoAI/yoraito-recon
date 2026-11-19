@@ -38,7 +38,7 @@ Requires Python 3.11+.
 
 ## What it does
 
-1. **Ingest** CSV, Excel (`.xlsx`) or text-based PDF tables — including messy exports (see *Real-world files* below). Columns are auto-detected (exact header names win over loose
+1. **Ingest** CSV, Excel (`.xlsx` or legacy `.xls`) or text-based PDF tables — including messy exports (see *Real-world files* below). Columns are auto-detected (exact header names win over loose
    matches); dates in common formats (`2026-10-01`, `10/01/2026`, `15-Jan-2026`, Excel serials…) are normalised to ISO;
    `(1,234.50)`, `1.234,56`, `$` and trailing-minus amounts are understood; title rows above an Excel table and repeated
    header/`Total` rows are skipped. Each file produces data-quality warnings (e.g. unreadable amounts).

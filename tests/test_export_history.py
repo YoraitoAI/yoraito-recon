@@ -276,3 +276,46 @@ def test_mcp_history_and_excel_tools(gl_file, bank_file, tmp_path):
     assert call("recon_export_excel", {"out_path": str(out)})["written"] == str(out)
     assert load_workbook(out).sheetnames[0] == "Summary"
     assert "error" in call("recon_export_excel", {"out_path": str(tmp_path / "x.xlsx"), "history_id": "nope"})
+
+
+# -- "only compare the dates every file covers" (a ledger of many months against one month of bank statement) --------
+
+def test_period_scope_leaves_out_months_the_other_file_does_not_cover(tmp_path):
+    ledger = tmp_path / "ledger.csv"
+    bank = tmp_path / "bank.csv"
+    ledger.write_text("Date,Amount,Reference,Name\n"
+                      "2025-03-10,100,REF-MAR-0001,Mar sale\n"       # March: the bank file has nothing for it
+                      "2025-04-10,200,REF-APR-0002,Apr sale\n"
+                      "2025-04-20,300,REF-APR-0003,Apr sale 2\n"
+                      "2025-05-05,400,REF-MAY-0004,May sale\n", encoding="utf-8")   # May: nothing either
+    bank.write_text("Date,Amount,Reference,Name\n"
+                    "2025-04-10,200,REF-APR-0002,Apr sale\n"
+                    "2025-04-20,300,REF-APR-0003,Apr sale 2\n", encoding="utf-8")
+    with ReconStore(str(tmp_path / "p.duckdb")) as s:
+        workflow.ingest_file(s, ledger, "gl", "Ledger")
+        workflow.ingest_file(s, bank, "bank", "Bank")
+        everything = workflow.run_reconciliation(s)["summary"]
+        assert everything["exceptions"] == 2                                  # March and May show up as exceptions
+        scoped = workflow.run_reconciliation(s, period_scope=True)
+        assert scoped["summary"]["exceptions"] == 0 and scoped["summary"]["matched_transactions"] == 4
+        assert scoped["summary"]["out_of_scope"] == 2
+        assert any("were not compared" in n for n in scoped["summary"]["notes"])
+        _, data = workflow.build_excel(s)
+        summary = {r[0]: r[1] for r in sheet_rows(data, "Summary") if r[0]}
+        assert summary["Dates compared"].startswith("Only the dates every file covers")
+        assert len(workflow.list_history(s)) == 2                             # different settings = a separate history entry
+
+
+def test_batch_rows_made_of_already_paired_items_are_not_reported_as_differences():
+    from yoraito_recon.workflow import _drop_batches_already_matched
+    paired = {f"a{i}" for i in range(10)}
+    fake = {"key": "2025-05-20", "a_ids": [f"a{i}" for i in range(9)] + ["x1"], "b_ids": ["b1"], "status": "a_higher",
+            "a_total": 100.0, "b_total": 90.0}      # 9 of 10 paired
+    real = {"key": "2025-05-21", "a_ids": ["x2", "x3", "x4"], "b_ids": ["b2"], "status": "balanced",
+            "a_total": 50.0, "b_total": 50.0}                           # none paired
+    out = _drop_batches_already_matched([{"kind": "settlement", "rows": [fake, real], "summary": {}},
+                                         {"kind": "settlement", "rows": [fake], "summary": {}},
+                                         {"kind": "reference", "rows": [fake], "summary": {}}], paired)
+    assert [l["kind"] for l in out] == ["settlement", "reference"]          # the link with only a fake batch row disappears
+    assert [r["key"] for r in out[0]["rows"]] == ["2025-05-21"]
+    assert out[1]["rows"] == [fake]                                         # reference links (deal totals) are untouched

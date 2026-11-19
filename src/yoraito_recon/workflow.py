@@ -16,7 +16,7 @@ from .matching import (
     generate_exceptions_nway, run_matching_nway,
 )
 from .models import ExceptionStatus, SourceType, Transaction
-from .parser import parse_file
+from .parser import parse_files
 from .storage import ReconStore
 
 
@@ -30,24 +30,32 @@ def ingest_file(store: ReconStore, path: str | Path, source_type: str = "gl",
                 source_name: str | None = None,
                 column_mapping: dict[str, str] | None = None) -> dict:
     """Parse a file and save it as a source. Returns a JSON-friendly summary."""
+    return ingest_files(store, [path], source_type, source_name, column_mapping)
+
+
+def ingest_files(store: ReconStore, paths: list[str | Path], source_type: str = "gl",
+                 source_name: str | None = None,
+                 column_mapping: dict[str, str] | None = None) -> dict:
+    """Parse one or more files of the same layout (e.g. a bank statement per month) into ONE source."""
     try:
         st = SourceType(source_type)
     except ValueError:
         raise ReconError(f"Unknown source type {source_type!r}. Use one of: "
                          + ", ".join(t.value for t in SourceType))
-    path = Path(path)
-    if not path.exists():
-        raise ReconError(f"File not found: {path}")
+    paths = [Path(p) for p in paths]
+    if not paths:
+        raise ReconError("No files were given.")
+    for path in paths:
+        if not path.exists():
+            raise ReconError(f"File not found: {path}")
     try:
-        source, transactions = parse_file(path, st, column_mapping)
+        source, transactions = parse_files(paths, st, column_mapping, source_name or None)
     except (ValueError, ImportError) as e:
         raise ReconError(str(e)) from e
     if not transactions:
         hint = f" ({source.warnings[0]})" if source.warnings else ""
-        raise ReconError(f"No transactions were found in '{path.name}'{hint}. The file needs a header row with "
+        raise ReconError(f"No transactions were found in '{paths[0].name}'{hint}. The file needs a header row with "
                          "date and amount columns and at least one data row.")
-    if source_name:
-        source.name = source_name
 
     already = any(s["id"] == source.id for s in store.get_sources())
     store.save_source(source)
@@ -57,6 +65,7 @@ def ingest_file(store: ReconStore, path: str | Path, source_type: str = "gl",
         "source_name": source.name,
         "source_type": source.type.value,
         "record_count": len(transactions),
+        "file_count": len(paths),
         "columns": source.column_mapping,
         "warnings": source.warnings,
         "already_imported": already,
@@ -111,9 +120,50 @@ def _out_of_scope_signs(sources: list[dict], rows_by_source: list[list[dict]], i
     return scope
 
 
-def _is_out_of_scope(t: dict, scope: dict[str, str]) -> bool:
+def _is_out_of_scope(t: dict, scope: dict[str, str], period: dict | None = None) -> bool:
     kind = scope.get(t["source_id"])
-    return (kind == "negative" and t["amount"] < 0) or (kind == "positive" and t["amount"] > 0)
+    if (kind == "negative" and t["amount"] < 0) or (kind == "positive" and t["amount"] > 0):
+        return True
+    if period and re.fullmatch(r"\d{4}-\d{2}-\d{2}", t.get("date") or ""):     # outside the dates every file covers
+        return t["date"] < period["from"] or t["date"] > period["to"]
+    return False
+
+
+def _common_period(rows_by_source: list[list[dict]]) -> dict | None:
+    """The dates that EVERY file covers (e.g. one month of bank statement against a ledger of 22 months).
+    Rows outside it cannot be reconciled because some file has nothing for those dates, so they are not compared.
+    Returns ``{"from", "to"}`` or None when the files do not overlap."""
+    ranges = []
+    for rows in rows_by_source:
+        ds = sorted(t["date"] for t in rows if re.fullmatch(r"\d{4}-\d{2}-\d{2}", t.get("date") or ""))
+        if not ds:
+            return None
+        ranges.append((ds[0], ds[-1]))
+    lo, hi = max(r[0] for r in ranges), min(r[1] for r in ranges)
+    return {"from": lo, "to": hi} if lo <= hi else None
+
+
+def _drop_batches_already_matched(totals: list[dict], one_to_one: set[str]) -> list[dict]:
+    """A settlement "batch" row only makes sense for items that are NOT already paired one-to-one.
+
+    A real batch is a bank credit equal to the sum of items that found no partner of their own. A row made mostly of
+    items that DO have an exact / fuzzy partner is not a batch: comparing the day's (or the ledger name's) total with
+    one credit would only invent a difference. Such rows are dropped (and links left with no rows disappear)."""
+    from .totals import _summarise
+
+    def mostly_free(row: dict) -> bool:
+        ids = (row.get("a_ids") or []) + (row.get("b_ids") or [])
+        return not ids or sum(1 for i in ids if i not in one_to_one) * 2 > len(ids)
+
+    out = []
+    for link in totals:
+        if link.get("kind") != "settlement":
+            out.append(link)
+            continue
+        rows = [r for r in link["rows"] if mostly_free(r)]
+        if rows:
+            out.append({**link, "rows": rows, "summary": _summarise(rows)})
+    return out
 
 
 def _signature(sources: list[dict]) -> str:
@@ -128,7 +178,8 @@ def run_reconciliation(store: ReconStore,
                        name: str = "",
                        engine: str = "rules",
                        min_probability: float = 0.7,
-                       totals_tolerance_pct: float = 0.1) -> dict:
+                       totals_tolerance_pct: float = 0.1,
+                       period_scope: bool = False) -> dict:
     """Match across every ingested source and replace the stored results.
 
     Exceptions a user already resolved/dismissed keep that state if the same transaction is
@@ -154,14 +205,27 @@ def run_reconciliation(store: ReconStore,
         if not rows:
             raise ReconError(f"Source '{s['name']}' has no transactions. Delete it or upload a file with data.")
     # which column links these files? Found from the values, so renamed headers do not break the link.
-    from .linking import apply_keys, discover_keys
+    from .linking import apply_keys, discover_keys, link_references_in_text
     discovery = discover_keys(sources, [t for rows in rows_by_source for t in rows])
     for rows in rows_by_source:
         apply_keys(rows, discovery["keys"])
     notes: list[str] = list(discovery["notes"])
+    in_text = link_references_in_text(rows_by_source)
+    if in_text:
+        notes.append(f"{in_text:,} row(s) had no reference; one was found written inside their description "
+                     "and matches a reference in another file, so it was used.")
 
     # money in one direction only in the other files (e.g. bank withdrawals): never comparable, so out of scope
     scope = _out_of_scope_signs(sources, rows_by_source, ignore_sign)
+    period = _common_period(rows_by_source) if period_scope else None
+    if period_scope and period is None:
+        notes.append("'Only compare the dates every file covers' was skipped: the files do not share any dates.")
+    elif period:
+        for s, rows in zip(sources, rows_by_source):
+            n = sum(1 for t in rows if _is_out_of_scope(t, {}, period))
+            if n:
+                notes.append(f"{n:,} '{s['name']}' row(s) dated outside {period['from']} to {period['to']} "
+                             "(the dates every file covers) were not compared.")
     for s, rows in zip(sources, rows_by_source):
         n = sum(1 for t in rows if _is_out_of_scope(t, scope))
         if n:
@@ -173,16 +237,20 @@ def run_reconciliation(store: ReconStore,
     from .totals import compute_totals, legs_by_txn
     checks = run_checks(sources, rows_by_source)
     try:
-        totals = compute_totals(sources, [t for rows in rows_by_source for t in rows], amount_tolerance,
+        totals = compute_totals(sources, [t for rows in rows_by_source for t in rows if not _is_out_of_scope(t, {}, period)],
+                                amount_tolerance,
                                 date_tolerance_days, ignore_sign, totals_tolerance_pct)
     except Exception as e:                     # totals are an extra view: never fail the reconciliation because of them
         totals = []
         notes.append(f"Totals could not be computed ({type(e).__name__}: {e}).")
     legs = legs_by_txn(totals)
 
-    all_txns = [_to_transactions([t for t in rows if not _is_out_of_scope(t, scope)]) for rows in rows_by_source]
+    all_txns = [_to_transactions([t for t in rows if not _is_out_of_scope(t, scope, period)]) for rows in rows_by_source]
     groups, unmatched = run_matching_nway(all_txns, amount_tolerance, date_tolerance_days, vendor_threshold,
                                           ignore_sign, engine, min_probability, notes)
+    one_to_one = {m.transaction_id for g in groups if g.match_type.value in ("exact", "fuzzy") for m in g.members}
+    totals = _drop_batches_already_matched(totals, one_to_one)
+    legs = legs_by_txn(totals)
     exceptions = generate_exceptions_nway(all_txns, unmatched, groups, amount_tolerance,
                                           date_tolerance_days, vendor_threshold, ignore_sign)
     # only what has NO counterpart anywhere is an exception: an item inside a deal, a batch or a direct payment has one
@@ -210,13 +278,15 @@ def run_reconciliation(store: ReconStore,
     params = {"amount_tolerance": amount_tolerance, "date_tolerance_days": date_tolerance_days,
               "vendor_threshold": vendor_threshold, "ignore_sign": bool(ignore_sign),
               "engine": engine, "min_probability": min_probability, "totals_tolerance_pct": totals_tolerance_pct}
+    if period_scope:
+        params["period_scope"] = True      # only recorded when on, so older history entries keep matching their settings
     signature = _signature(sources)
 
     store.clear_results()
     store.save_match_groups(groups)
     store.save_exceptions(exceptions)
     store.save_run(run_id=run_id, ran_at=now, params=params,
-                   summary={"signature": signature, "notes": notes, "keys": discovery["keys"], "scope": scope,
+                   summary={"signature": signature, "notes": notes, "keys": discovery["keys"], "scope": scope, "period": period,
                             "totals": totals, "checks": checks})
     results = get_results(store)
     _record_history(store, run_id, now, params, signature, sources, results, (name or "").strip())
@@ -347,7 +417,8 @@ def get_results(store: ReconStore) -> dict:
         txn_map = {t["id"]: t for t in txns}
     run_summary = (last_run["summary"] or {}) if last_run else {}
     scope = run_summary.get("scope") or {}
-    oos_ids = {t["id"] for t in txns if _is_out_of_scope(t, scope)}
+    period = run_summary.get("period") or None
+    oos_ids = {t["id"] for t in txns if _is_out_of_scope(t, scope, period)}
     groups = store.get_match_groups()
     exceptions = store.get_exceptions()
 
