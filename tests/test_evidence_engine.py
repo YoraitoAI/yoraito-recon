@@ -136,3 +136,19 @@ def test_to_review_lists_every_item_without_a_counterpart_even_for_an_older_save
         res = workflow.get_results(store)
     s = res["summary"]
     assert s["no_counterpart"] >= 1 and s["to_review"] == s["no_counterpart"] == len(res["exceptions"])
+
+
+def test_upload_order_does_not_change_the_result(tmp_path):
+    """The booking side of a link is decided by structure (fewer rows), never by which file was uploaded first."""
+    seen = set()
+    for n, order in enumerate(([0, 1, 2], [1, 2, 0], [2, 1, 0], [1, 0, 2])):
+        work = tmp_path / f"w{n}"
+        shutil.copytree(SCENARIO, work)
+        with ReconStore(str(tmp_path / f"o{n}.duckdb")) as store:
+            for i in order:
+                name, kind, label = FILES[i]
+                workflow.ingest_file(store, work / name, kind, label)
+            res = workflow.run_reconciliation(store)
+        s = res["summary"]
+        seen.add((s["with_counterpart"], s["no_counterpart"], s["differences"], tuple(sorted(l["kind"] for l in res["totals"]))))
+    assert len(seen) == 1
