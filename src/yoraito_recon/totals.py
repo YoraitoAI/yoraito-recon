@@ -616,8 +616,11 @@ def compute_totals(sources: list[dict], txns: list[dict], amount_tolerance: floa
             by_source[t["source_id"]].append(t)
 
     links: list[dict] = []
-    for i, a in enumerate(sources):
-        for b in sources[i + 1:]:
+    for i, first in enumerate(sources):
+        for second in sources[i + 1:]:
+            # The side with FEWER rows is the 'A' side (a booking / invoice list; the other side has its instalments).
+            # Which file was uploaded first must not change the result. Equal sizes keep the upload order.
+            a, b = (second, first) if len(by_source[second["id"]]) < len(by_source[first["id"]]) else (first, second)
             link = _reference_link(a, by_source[a["id"]], b, by_source[b["id"]], amount_tolerance, ignore_sign, tolerance_pct)
             if link:
                 links.append(link)
