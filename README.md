@@ -236,3 +236,7 @@ pytest          # tests use a throwaway database; they never touch ~/.yoraito-re
 ## License
 
 MIT License.
+
+## Yoraito Core
+
+Pin `7f1ef75`. Replace `evidence.py` with `yoraito_core.evidence` and `yoraito_core.close_package`. Replace `matching.py` with `yoraito_core.matching` and `matching_fields`. Replace `mcp_server.py` with `yoraito_core.mcp.server.register_registry`. Keep the bank and Tally layouts and the storage tables. See `yoraito-core/docs/ADOPTION.md` and `docs/GENERICITY.md`.
