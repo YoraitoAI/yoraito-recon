@@ -44,6 +44,16 @@ def generate_evidence_pack(store: ReconStore, output_path: str) -> str:
         },
     }
 
+    # who reviewed it, what the checks said, and everything that was done (review/audit evidence)
+    from . import signoff
+    from .reliability import run_battery
+    hid = signoff.live_history_id(store)
+    evidence["review"] = {
+        "checks": run_battery(get_results(store)),
+        "signoff": signoff.get_signoff(store, hid) if hid else None,
+        "audit_trail": store.get_audit(hid, 5000) if hid else [],
+    }
+
     json_path = Path(output_path).with_suffix(".json")
     json_path.parent.mkdir(parents=True, exist_ok=True)
     json_path.write_text(json.dumps(evidence, indent=2, default=str), encoding="utf-8")

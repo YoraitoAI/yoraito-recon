@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 from datetime import datetime, date
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,7 @@ import duckdb
 from .models import Source, Transaction, MatchGroup, Exception_
 
 # Columns stored as JSON text that are decoded when read back.
-_JSON_COLUMNS = {"raw_data", "match_criteria", "suggested_matches", "params", "summary", "sources", "snapshot"}
+_JSON_COLUMNS = {"raw_data", "match_criteria", "suggested_matches", "params", "summary", "sources", "snapshot", "detail"}
 
 
 def default_db_path() -> str:
@@ -154,6 +155,40 @@ class ReconStore:
                 summary JSON,
                 sources JSON,
                 snapshot JSON
+            )
+        """)
+        # Governance: who did what (append-only), the review decision per saved run, and notes on exceptions.
+        # None of these is cleared by "New reconciliation": they belong to the saved runs in History.
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS audit_log (
+                id VARCHAR PRIMARY KEY,
+                "at" TIMESTAMP NOT NULL,
+                actor VARCHAR,
+                action VARCHAR NOT NULL,
+                target_type VARCHAR,
+                target_id VARCHAR,
+                history_id VARCHAR,
+                detail JSON
+            )
+        """)
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS signoffs (
+                history_id VARCHAR PRIMARY KEY,
+                status VARCHAR NOT NULL,
+                prepared_by VARCHAR,
+                reviewed_by VARCHAR,
+                comment VARCHAR,
+                results_hash VARCHAR,
+                updated_at TIMESTAMP NOT NULL
+            )
+        """)
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS exception_comments (
+                id VARCHAR PRIMARY KEY,
+                exception_id VARCHAR NOT NULL,
+                author VARCHAR,
+                comment VARCHAR NOT NULL,
+                "at" TIMESTAMP NOT NULL
             )
         """)
 
@@ -302,11 +337,65 @@ class ReconStore:
         if history_id is None:
             n = self.conn.execute("SELECT COUNT(*) FROM history").fetchone()[0]
             self.conn.execute("DELETE FROM history")
+            self.conn.execute("DELETE FROM signoffs")
             return n
         if self.get_history(history_id) is None:
             return 0
         self.conn.execute("DELETE FROM history WHERE id = ?", [history_id])
+        self.conn.execute("DELETE FROM signoffs WHERE history_id = ?", [history_id])
         return 1
+
+    # -- governance: audit trail, sign-off, comments -------------------------
+
+    def add_audit(self, actor: str, action: str, target_type: str = "", target_id: str = "",
+                  history_id: str | None = None, detail: dict | None = None) -> dict:
+        """Append one entry to the audit trail. Entries are never updated or deleted individually."""
+        now = datetime.now()
+        entry_id = f"aud_{now.strftime('%Y%m%d%H%M%S%f')}_{uuid.uuid4().hex[:6]}"
+        self.conn.execute(
+            "INSERT INTO audit_log (id, \"at\", actor, action, target_type, target_id, history_id, detail) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [entry_id, now, actor or "user", action, target_type, target_id, history_id,
+             json.dumps(detail or {}, default=str)])
+        return {"id": entry_id, "at": now.isoformat(), "actor": actor or "user", "action": action,
+                "target_type": target_type, "target_id": target_id, "history_id": history_id, "detail": detail or {}}
+
+    def get_audit(self, history_id: str | None = None, limit: int = 200) -> list[dict]:
+        """Newest first. With ``history_id``: that run's entries only."""
+        limit = max(1, min(int(limit), 5000))
+        if history_id:
+            return self._fetch("SELECT * FROM audit_log WHERE history_id = ? ORDER BY \"at\" DESC, id DESC LIMIT ?",
+                               [history_id, limit])
+        return self._fetch("SELECT * FROM audit_log ORDER BY \"at\" DESC, id DESC LIMIT ?", [limit])
+
+    def get_signoff(self, history_id: str) -> dict | None:
+        rows = self._fetch("SELECT * FROM signoffs WHERE history_id = ?", [history_id])
+        return rows[0] if rows else None
+
+    def list_signoffs(self) -> dict[str, dict]:
+        return {r["history_id"]: r for r in self._fetch("SELECT * FROM signoffs")}
+
+    def save_signoff(self, history_id: str, status: str, prepared_by: str | None, reviewed_by: str | None,
+                     comment: str, results_hash: str | None) -> None:
+        self.conn.execute(
+            "INSERT OR REPLACE INTO signoffs (history_id, status, prepared_by, reviewed_by, comment, results_hash, "
+            "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [history_id, status, prepared_by, reviewed_by, comment, results_hash, datetime.now()])
+
+    def add_comment(self, exception_id: str, author: str, comment: str) -> dict:
+        now = datetime.now()
+        cid = f"cmt_{now.strftime('%Y%m%d%H%M%S%f')}_{uuid.uuid4().hex[:6]}"
+        self.conn.execute("INSERT INTO exception_comments (id, exception_id, author, comment, \"at\") VALUES (?, ?, ?, ?, ?)",
+                          [cid, exception_id, author or "user", comment, now])
+        return {"id": cid, "exception_id": exception_id, "author": author or "user", "comment": comment,
+                "at": now.isoformat()}
+
+    def get_comments(self, exception_id: str) -> list[dict]:
+        return self._fetch("SELECT * FROM exception_comments WHERE exception_id = ? ORDER BY \"at\", id", [exception_id])
+
+    def comment_counts(self) -> dict[str, int]:
+        return {r["exception_id"]: r["n"] for r in
+                self._fetch("SELECT exception_id, COUNT(*) AS n FROM exception_comments GROUP BY exception_id")}
 
     def save_ai_explanation(self, exception_id: str, explanation: str) -> None:
         self.conn.execute("UPDATE exceptions SET ai_explanation = ? WHERE id = ?", [explanation, exception_id])
@@ -338,7 +427,7 @@ class ReconStore:
         def _reset():
             tables = ["match_group_members", "match_groups", "exceptions", "runs", "transactions", "sources"]
             if include_history:
-                tables.append("history")
+                tables += ["history", "signoffs", "audit_log", "exception_comments"]
             for table in tables:
                 self.conn.execute(f"DELETE FROM {table}")
         self._in_transaction(_reset)

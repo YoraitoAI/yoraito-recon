@@ -13,6 +13,7 @@ EXPECTED_TOOLS = {
     "recon_ingest", "recon_match", "recon_exceptions", "recon_summary", "recon_resolve_exception",
     "recon_suggest_columns", "recon_suggest_matches", "recon_explain_exception", "recon_detect_anomalies",
     "recon_generate_rules", "recon_report", "recon_history", "recon_export_excel", "recon_find_duplicates", "recon_totals",
+    "recon_checks", "recon_dashboard", "recon_queries", "recon_signoff_status", "recon_submit_for_review",
 }
 
 

@@ -303,6 +303,98 @@ def recon_generate_rules() -> str:
 
 
 @mcp.tool()
+def recon_checks(history_id: str = "") -> str:
+    """Run the reliability checks (deterministic, no AI) on the current results or a saved run.
+
+    Checks: results up to date, matched groups balance, files cover the same dates, share of open items, low-confidence
+    matches, material open items, ageing, per-file coverage, plus the input checks made at run time. A *critical*
+    failure closes the sign-off gate.
+
+    Args:
+        history_id: Optional ID of a saved reconciliation (from recon_history); empty = the current results
+
+    Returns:
+        JSON with pass/warn/fail counts, ``gate_open`` and every check with its evidence.
+    """
+    try:
+        with ReconStore() as store:
+            return _json(workflow.get_checks(store, history_id or None))
+    except workflow.ReconError as e:
+        return _error(e)
+
+
+@mcp.tool()
+def recon_dashboard() -> str:
+    """Dashboard numbers for the current reconciliation: reconciled rate, open items and their value, coverage per file,
+    ageing, checks, sign-off status, the trend across saved runs and recent activity.
+
+    Returns:
+        JSON dashboard.
+    """
+    from yoraito_recon.dashboard import build_dashboard
+    with ReconStore() as store:
+        return _json(build_dashboard(store))
+
+
+@mcp.tool()
+def recon_queries(history_id: str = "") -> str:
+    """Draft clarification requests: every open item turned into a question for the owner of its file, with a priority
+    and a ready-to-send message per file. Read-only; nothing is sent anywhere.
+
+    Args:
+        history_id: Optional ID of a saved reconciliation; empty = the current results
+
+    Returns:
+        JSON groups (one per file) with items, subject and message body.
+    """
+    try:
+        with ReconStore() as store:
+            return _json(workflow.get_queries(store, history_id or None))
+    except workflow.ReconError as e:
+        return _error(e)
+
+
+@mcp.tool()
+def recon_signoff_status(history_id: str = "") -> str:
+    """Review status of a reconciliation: pending / submitted / approved / rejected, who prepared and approved it,
+    the checks gate and what a person may do next. Read-only.
+
+    Args:
+        history_id: Optional ID of a saved reconciliation; empty = the current results
+
+    Returns:
+        JSON sign-off view.
+    """
+    from yoraito_recon import signoff
+    try:
+        with ReconStore() as store:
+            return _json(signoff.get_signoff(store, history_id or None))
+    except workflow.ReconError as e:
+        return _error(e)
+
+
+@mcp.tool()
+def recon_submit_for_review(comment: str = "", history_id: str = "") -> str:
+    """Hand a reconciliation to a human reviewer (status becomes 'submitted'). This WRITES to the database and the
+    audit trail, recorded as 'mcp-agent'. Approving or rejecting is deliberately NOT available to agents: that is a
+    human decision.
+
+    Args:
+        comment: Optional note for the reviewer
+        history_id: Optional ID of a saved reconciliation; empty = the current results
+
+    Returns:
+        JSON sign-off view after the change.
+    """
+    from yoraito_recon import signoff
+    try:
+        with ReconStore() as store:
+            return _json(signoff.act(store, "submit", "mcp-agent", comment, history_id or None))
+    except workflow.ReconError as e:
+        return _error(e)
+
+
+@mcp.tool()
 def recon_report() -> str:
     """Generate the plain-text reconciliation report (sources, summary, matches, exceptions).
 

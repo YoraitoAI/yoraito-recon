@@ -289,7 +289,9 @@ def run_reconciliation(store: ReconStore,
                    summary={"signature": signature, "notes": notes, "keys": discovery["keys"], "scope": scope, "period": period,
                             "totals": totals, "checks": checks})
     results = get_results(store)
-    _record_history(store, run_id, now, params, signature, sources, results, (name or "").strip())
+    history_id = _record_history(store, run_id, now, params, signature, sources, results, (name or "").strip())
+    from . import signoff
+    signoff.after_run(store, history_id, results)       # audit the run; drop a sign-off about different results
     return results
 
 
@@ -300,7 +302,8 @@ def _file_name(path: str | None, fallback: str) -> str:
 
 
 def _record_history(store: ReconStore, run_id: str, now: str, params: dict, signature: str,
-                    sources: list[dict], results: dict, name: str) -> None:
+                    sources: list[dict], results: dict, name: str) -> str:
+    """Save the run in History (or update the entry for the same files and settings) and return its id."""
     src_info = [{"id": s["id"], "name": s["name"], "type": s["type"],
                  "file_name": _file_name(s.get("file_path"), s["name"]),
                  "record_count": s["record_count"], "imported_at": s["imported_at"]} for s in sources]
@@ -323,6 +326,7 @@ def _record_history(store: ReconStore, run_id: str, now: str, params: dict, sign
         "sources": src_info,
         "snapshot": results,
     })
+    return entry_id
 
 
 def _history_item(entry: dict) -> dict:
@@ -564,6 +568,7 @@ def matched_groups_for_rules(store: ReconStore, limit: int = 20) -> list[dict]:
 
 def set_exception_status(store: ReconStore, exception_id: str, status: str,
                          resolution: str = "", resolved_by: str = "user") -> dict:
+    before = store.get_exception(exception_id)
     try:
         ok = store.resolve_exception(exception_id, status, resolution, resolved_by)
     except ValueError as e:
@@ -571,7 +576,33 @@ def set_exception_status(store: ReconStore, exception_id: str, status: str,
     if not ok:
         raise ReconError(f"Exception not found: {exception_id}")
     _sync_history_exception(store, exception_id)
+    from . import signoff
+    action = {"resolved": "resolved", "dismissed": "dismissed", "open": "reopened"}[status]
+    t = (store._fetch("SELECT date, amount, reference FROM transactions WHERE id = ?", [before["transaction_id"]]) or [{}])[0]
+    store.add_audit(resolved_by or "user", f"exception.{action}", "exception", exception_id, signoff.live_history_id(store),
+                    {"from": before["status"], "to": status, "note": resolution or "",
+                     "date": t.get("date"), "amount": t.get("amount"), "reference": t.get("reference")})
+    if before["status"] != status:                     # the reviewed content changed: a sign-off no longer applies
+        signoff.invalidate_if_signed(store, f"Exception {exception_id} was {action} after sign-off.")
     return store.get_exception(exception_id)
+
+
+def get_checks(store: ReconStore, history_id: str | None = None) -> dict:
+    """The reliability battery for the live results, or for a saved run when ``history_id`` is given."""
+    from . import signoff
+    from .reliability import run_battery
+    if history_id is None and signoff.live_history_id(store) is None:
+        return run_battery(get_results(store))
+    return run_battery(signoff.results_for(store, signoff.resolve_history_id(store, history_id)))
+
+
+def get_queries(store: ReconStore, history_id: str | None = None, polish: bool = False) -> dict:
+    """Clarification requests for the open items of the live results or of a saved run."""
+    from . import signoff
+    from .queries import build_queries
+    if history_id is None and signoff.live_history_id(store) is None:
+        return build_queries(get_results(store), polish)
+    return build_queries(signoff.results_for(store, signoff.resolve_history_id(store, history_id)), polish)
 
 
 def explain(store: ReconStore, exception_id: str) -> dict:
