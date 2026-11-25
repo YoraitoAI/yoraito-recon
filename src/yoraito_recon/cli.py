@@ -99,6 +99,25 @@ def build_parser() -> argparse.ArgumentParser:
     hs = sub.add_parser("history", parents=[common], help="List saved reconciliations")
     hs.add_argument("--delete", metavar="ID", default=None, help="Delete a saved reconciliation")
 
+    ck = sub.add_parser("checks", parents=[common], help="Run the reliability checks on the current results")
+    ck.add_argument("--history-id", default=None, help="Check a saved reconciliation instead")
+
+    so = sub.add_parser("signoff", parents=[common], help="Show or change the review status (submit, approve, reject, reopen)")
+    so.add_argument("action", nargs="?", default="status", choices=["status", "submit", "approve", "reject", "reopen"])
+    so.add_argument("--by", default=None, help="Your name (recorded in the audit trail; needed for every action)")
+    so.add_argument("--comment", default="", help="Required for reject/reopen, and for approve while items are open")
+    so.add_argument("--history-id", default=None)
+
+    au = sub.add_parser("audit", parents=[common], help="Show the audit trail (who did what)")
+    au.add_argument("--history-id", default=None)
+    au.add_argument("--limit", type=int, default=50)
+
+    qs = sub.add_parser("queries", parents=[common], help="Draft clarification requests for the open items")
+    qs.add_argument("--history-id", default=None)
+    qs.add_argument("--ai", action="store_true", help="Let the configured AI polish the wording (amounts are verified unchanged)")
+
+    sub.add_parser("dashboard", parents=[common], help="Show the dashboard numbers")
+
     coa = sub.add_parser("coa-suggest", help="Suggest chart-of-accounts mappings")
     coa.add_argument("file_a", help="Source A accounts (CSV, first column)")
     coa.add_argument("file_b", help="Source B accounts (CSV, first column)")
@@ -276,6 +295,65 @@ def _dispatch(args, parser) -> int | None:
         for h in entries:
             files = ", ".join(s["file_name"] for s in h["sources"])
             print(f"  {h['id']}  {h['name']}  [{h['match_rate']}% matched, {h['open_exceptions']} open]  {files}")
+
+    elif args.cmd == "checks":
+        with ReconStore(store_path) as store:
+            b = workflow.get_checks(store, args.history_id)
+        if not b["has_run"]:
+            print("Nothing to check yet: run `yoraito-recon match` first.")
+            return 1
+        mark = {"pass": "PASS", "warn": "WARN", "fail": "FAIL"}
+        for c in b["checks"]:
+            print(f"  [{mark[c['status']]}] ({c['severity']}) {c['check']}: {c['detail']}")
+        print(f"\n{b['pass']} pass, {b['warn']} warn, {b['fail']} fail ({b['critical']} critical). "
+              + ("Sign-off gate: open." if b["gate_open"] else "Sign-off gate: CLOSED."))
+        return 0 if b["gate_open"] else 2
+
+    elif args.cmd == "signoff":
+        from . import signoff
+        with ReconStore(store_path) as store:
+            r = signoff.get_signoff(store, args.history_id) if args.action == "status" else \
+                signoff.act(store, args.action, args.by or "", args.comment, args.history_id)
+        print(f"{r['name']} ({r['history_id']}): {r['status'].upper()}")
+        print(f"  prepared by: {r['prepared_by'] or '-'}   approved by: {r['reviewed_by'] or '-'}   open items: {r['open_items']}")
+        g = r["gate"]
+        print(f"  checks: {g['pass']} pass, {g['warn']} warn, {g['fail']} fail; gate {'open' if g['gate_open'] else 'CLOSED'}")
+        for blocker in g["blockers"]:
+            print(f"  blocked by: {blocker}")
+        if r["four_eyes"] is False:
+            print("  warning: the same person prepared and approved this")
+
+    elif args.cmd == "audit":
+        from . import signoff
+        with ReconStore(store_path) as store:
+            entries = signoff.audit_trail(store, args.history_id, args.limit)
+        if not entries:
+            print("Nothing recorded yet.")
+        for a in entries:
+            print(f"  {a['at'][:19]}  {a['actor']:<14} {a['action']:<22} {a['target_id'] or ''}")
+
+    elif args.cmd == "queries":
+        with ReconStore(store_path) as store:
+            q = workflow.get_queries(store, args.history_id, args.ai)
+        if not q["groups"]:
+            print("Nothing to ask: no open items.")
+        for g in q["groups"]:
+            print(f"=== {g['owner']}: {g['count']} item(s), {g['total_amount']:,.2f} ===\nSubject: {g['subject']}\n\n{g['body']}\n")
+
+    elif args.cmd == "dashboard":
+        from .dashboard import build_dashboard
+        with ReconStore(store_path) as store:
+            d = build_dashboard(store)
+        if not d["has_run"]:
+            print("No reconciliation yet: ingest files and run `yoraito-recon match`.")
+            return
+        k, c = d["kpis"], d["checks"]
+        print(f"Reconciled {k['reconciled_rate']}%  ({k['with_counterpart']:,} of {k['transactions']:,} items have a counterpart)")
+        print(f"Open items {k['open_items']:,} (value {k['open_amount']:,.2f})   groups with a difference {k['differences']}")
+        print(f"Checks {c['pass']}/{c['total']} pass, {c['critical']} critical   sign-off: {d['signoff']['status']}")
+        print("Open items by age: " + ", ".join(f"{b['label']} {b['count']}" for b in d["aging"]))
+        for s in d["by_source"]:
+            print(f"  {s['name']}: {s['counterpart_rate']}% covered, {s['open']} open ({s['open_amount']:,.2f})")
 
     elif args.cmd == "coa-suggest":
         from .coa import suggest_mapping

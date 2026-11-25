@@ -117,6 +117,38 @@
   dialog label { display:flex; flex-direction:column; gap:4px; font-size:.78rem; color:var(--muted); margin-bottom:10px; }
   dialog .row { justify-content:flex-end; margin-top:14px; } dialog .hint { margin:0 0 10px; }
   button.badge { border:0; cursor:pointer; font:inherit; }
+  /* dashboard, checks, sign-off, queries */
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; margin-bottom:18px; }
+  .kpi { background:var(--card); border-radius:12px; padding:14px 16px; box-shadow:0 1px 3px rgba(20,23,43,.07); border-top:3px solid var(--brand); }
+  .kpi.ok { border-top-color:var(--ok); } .kpi.warn { border-top-color:#d99a00; } .kpi.bad { border-top-color:var(--bad); }
+  .kpi > span { display:block; font-size:.72rem; color:var(--muted); text-transform:uppercase; letter-spacing:.07em; font-weight:600; }
+  .kpi > b { display:block; font-size:1.8rem; line-height:1.2; margin-top:4px; } .kpi > small { color:var(--muted); font-size:.78rem; display:block; margin-top:2px; }
+  .grid2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(340px,1fr)); gap:18px; } .grid2 > .card { margin-bottom:0; } .grid2 + .card, .grid2 + .grid2 { margin-top:18px; }
+  .hbar { display:grid; grid-template-columns:120px 1fr auto; gap:10px; align-items:center; margin:8px 0; font-size:.84rem; }
+  .hbar .track { height:10px; background:#e6e8f3; border-radius:5px; overflow:hidden; } .hbar .track i { display:block; height:100%; background:var(--brand); }
+  .hbar.mid .track i { background:#d99a00; } .hbar.old .track i { background:var(--bad); } .hbar.good .track i { background:var(--ok); }
+  .hbar .v { font-variant-numeric:tabular-nums; color:var(--muted); white-space:nowrap; }
+  .spill { display:inline-block; border-radius:10px; padding:2px 10px; font-size:.74rem; font-weight:700; text-transform:capitalize; }
+  .spill.pending { background:#e9ebf3; color:#555a70; } .spill.submitted { background:#e0e7ff; color:#2c3e9e; }
+  .spill.approved { background:#d4edda; color:#14562d; } .spill.rejected { background:#fde0e0; color:#a32020; }
+  .spill.high { background:#fde0e0; color:#a32020; } .spill.medium { background:#fff3cd; color:#7a5200; } .spill.low { background:#e9ebf3; color:#555a70; }
+  svg.trend { width:100%; height:auto; display:block; } svg.trend text { font-size:10px; fill:#6a6f87; }
+  .checkrow { display:flex; gap:12px; align-items:flex-start; border:1px solid var(--line); border-left:4px solid var(--ok); border-radius:9px; padding:10px 12px; margin-bottom:8px; background:#fff; }
+  .checkrow.warn { border-left-color:#d99a00; } .checkrow.fail { border-left-color:var(--bad); background:#fffafa; }
+  .checkrow .ic { font-weight:700; width:18px; flex-shrink:0; text-align:center; } .checkrow.pass .ic { color:var(--ok); } .checkrow.warn .ic { color:#b07a00; } .checkrow.fail .ic { color:var(--bad); }
+  .checkrow .body { flex:1; min-width:0; } .checkrow .detail { color:var(--muted); font-size:.84rem; margin-top:2px; }
+  .checkrow details { margin-top:6px; font-size:.78rem; } .checkrow summary { cursor:pointer; color:var(--brand); }
+  .checkrow pre { background:#f4f5fa; border-radius:6px; padding:8px; overflow:auto; max-height:220px; font-size:.74rem; margin-top:4px; }
+  .sevtag { font-size:.68rem; font-weight:700; border-radius:6px; padding:1px 7px; text-transform:uppercase; letter-spacing:.04em; background:#e9ebf3; color:#555a70; margin-left:8px; }
+  .sevtag.critical { background:#fde0e0; color:#a32020; } .sevtag.warning { background:#fff3cd; color:#7a5200; }
+  .audit { list-style:none; margin:0; } .audit li { display:grid; grid-template-columns:150px 110px 1fr; gap:10px; padding:8px 0; border-bottom:1px solid var(--line); font-size:.84rem; }
+  .audit .t { color:var(--muted); } .audit .who { font-weight:600; } .audit .what b { display:block; } .audit .what span { color:var(--muted); }
+  .signcard { display:flex; gap:18px; flex-wrap:wrap; align-items:center; } .signcard .big { font-size:1.2rem; }
+  .qgroup { border:1px solid var(--line); border-radius:10px; padding:14px; margin-bottom:14px; background:#fff; }
+  .qgroup pre.msg { white-space:pre-wrap; background:#f8f9fe; border:1px solid var(--line); border-radius:8px; padding:10px; font-family:inherit; font-size:.84rem; margin:10px 0; max-height:260px; overflow:auto; }
+  .thread { margin-top:8px; background:#f8f9fe; border:1px solid var(--line); border-radius:8px; padding:8px 10px; font-size:.8rem; }
+  .thread .c { padding:5px 0; border-bottom:1px solid var(--line); } .thread .c:last-of-type { border-bottom:none; } .thread .c small { color:var(--muted); }
+  .thread .add { display:flex; gap:6px; margin-top:6px; } .thread .add input { flex:1; }
   .spin { display:inline-block; width:14px; height:14px; border:2px solid rgba(255,255,255,.5); border-top-color:#fff; border-radius:50%; animation:sp .7s linear infinite; vertical-align:-2px; margin-right:6px; } @keyframes sp { to { transform:rotate(360deg); } }
   @media (max-width:820px) { .app { flex-direction:column; } .sidebar { width:100%; height:auto; position:static; flex-direction:row; align-items:center; gap:12px; padding:10px 14px; flex-wrap:wrap; }
     .nav { flex-direction:row; } .side-foot { margin:0 0 0 auto; } main { padding:18px 14px 50px; } }
@@ -127,6 +159,7 @@
   <aside class="sidebar">
     <div class="brand">yoraito<span>·recon</span></div>
     <nav class="nav" id="nav">
+      <a href="#/dashboard" data-page="dashboard" id="nav-dashboard"></a>
       <a href="#/reconcile" data-page="reconcile" id="nav-reconcile"></a>
       <a href="#/history" data-page="history" id="nav-history"></a>
       <button type="button" class="nav-link" id="nav-ai"></button>
@@ -138,6 +171,13 @@
   </aside>
 
   <main>
+    <!-- ===================== DASHBOARD PAGE ===================== -->
+    <section id="page-dashboard" hidden>
+      <div class="page-head"><h1>Dashboard</h1></div>
+      <p class="lead">Where the current reconciliation stands, how it has trended across saved runs, and what is waiting for a person.</p>
+      <div id="dash-body"></div>
+    </section>
+
     <!-- ===================== RECONCILE PAGE ===================== -->
     <section id="page-reconcile" hidden>
       <div class="page-head"><h1>Reconcile</h1><button class="btn" id="btn-new" hidden title="Clear the current files and start a fresh reconciliation. Saved runs stay in History.">＋ New reconciliation</button></div>
