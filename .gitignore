@@ -12,3 +12,13 @@ build/
 .env
 .local-data/
 reconciliation_*.xlsx
+
+__pycache__/
+*.pyc
+.venv/
+desktop/node_modules/
+desktop/stage/
+release/
+/dist/
+build/
+*.egg-info/
