@@ -8,6 +8,7 @@ All logic lives in ``yoraito_recon.workflow``.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 
@@ -311,6 +312,15 @@ def recon_report() -> str:
     """
     with ReconStore() as store:
         return generate_report(store)
+
+
+def register(target, context) -> None:
+    """yoraito-mcp pack: the same reconciliation tools on the shared server, audited there."""
+    from importlib import resources
+    for tool in mcp._tool_manager.list_tools():
+        target.tool(name=tool.name, description=tool.description)(tool.fn)
+    skill = Path(__file__).resolve().parents[2] / "skills" / "yoraito-recon.md"
+    target.skill(skill if skill.is_file() else resources.files("yoraito_recon") / "skills" / "yoraito-recon.md")
 
 
 def main():

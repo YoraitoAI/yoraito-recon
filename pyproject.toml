@@ -17,6 +17,9 @@ dependencies = [
     "rapidfuzz>=3.6",
 ]
 
+[project.entry-points."yoraito.mcp_packs"]
+recon = "yoraito_recon.mcp_server:register"
+
 [project.scripts]
 yoraito-recon = "yoraito_recon.cli:main"
 yoraito-recon-web = "yoraito_recon.web.app:main"
@@ -38,6 +41,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/yoraito_recon"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"skills/yoraito-recon.md" = "yoraito_recon/skills/yoraito-recon.md"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
