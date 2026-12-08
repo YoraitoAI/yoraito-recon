@@ -323,8 +323,35 @@ def register(target, context) -> None:
     target.skill(skill if skill.is_file() else resources.files("yoraito_recon") / "skills" / "yoraito-recon.md")
 
 
+def serve_stdio(server) -> None:
+    """Run the server over explicit stdin/stdout streams.
+
+    The SDK's default stdio transport diverts file descriptors 0 and 1. A
+    PyInstaller one-file launcher re-executes itself, and that diversion can
+    leave the first response buffered until stdin closes. Explicit streams
+    skip the diversion and work in a normal process and a frozen one.
+    """
+    import sys
+
+    import anyio
+    from mcp.server.stdio import stdio_server
+
+    async def run() -> None:
+        async with stdio_server(
+            stdin=anyio.wrap_file(sys.stdin),
+            stdout=anyio.wrap_file(sys.stdout),
+        ) as (read_stream, write_stream):
+            await server._lowlevel_server.run(
+                read_stream,
+                write_stream,
+                server._lowlevel_server.create_initialization_options(),
+            )
+
+    anyio.run(run)
+
+
 def main():
-    mcp.run(transport="stdio")
+    serve_stdio(mcp)
 
 
 if __name__ == "__main__":
