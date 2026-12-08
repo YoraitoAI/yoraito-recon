@@ -235,6 +235,16 @@ pip install -e ".[dev]"
 pytest          # tests use a throwaway database; they never touch ~/.yoraito-recon
 ```
 
+## MCP server in the desktop install
+
+The Windows installer also ships `yoraito-recon-mcp.exe` at
+`%LOCALAPPDATA%\Programs\Yoraito Recon\resources\mcp\yoraito-recon-mcp.exe`. The release page carries the same
+binary and its SHA-256. Add it as a local stdio MCP server.
+
+It reads and writes the same `~/.yoraito/recon` data as the app. The Claude suite serves the
+same tools through `yoraito-mcp`; this standalone binary is for YoraitoWork, Cursor and other
+MCP clients.
+
 ## License
 
 MIT License.

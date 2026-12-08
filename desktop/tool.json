@@ -2,8 +2,12 @@
   "name": "Yoraito Recon",
   "id": "recon",
   "appId": "ai.yoraito.recon",
-  "version": "0.1.0",
+  "version": "0.1.0-alpha.2",
   "description": "Local account reconciliation across GL, bank, subledger and processor files.",
+  "mcp": {
+    "name": "yoraito-recon-mcp",
+    "module": "yoraito_recon.mcp_server"
+  },
   "port": 0,
   "healthPath": "/api/health",
   "externalLinks": [],
