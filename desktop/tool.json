@@ -1,0 +1,27 @@
+{
+  "name": "Yoraito Recon",
+  "id": "recon",
+  "appId": "ai.yoraito.recon",
+  "version": "0.1.0",
+  "description": "Local account reconciliation across GL, bank, subledger and processor files.",
+  "port": 0,
+  "healthPath": "/api/health",
+  "externalLinks": [],
+  "crashMessage": "Your saved reconciliations on this computer are safe.",
+  "backend": {
+    "app": "yoraito_recon.web.app:app",
+    "factory": false,
+    "blockedRoutes": [],
+    "scrubEnv": ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "YORAITO_AI_API_KEY"],
+    "env": {},
+    "legacyDataDirs": []
+  },
+  "build": {
+    "pythonPaths": ["src"],
+    "addData": [["src/yoraito_recon/web/static", "yoraito_recon/web/static"]],
+    "hiddenImports": ["yoraito_recon.web.app"],
+    "collectSubmodules": ["uvicorn", "yoraito_recon"],
+    "frontend": null,
+    "noticesPackage": "yoraito-recon"
+  }
+}

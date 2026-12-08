@@ -1,0 +1,62 @@
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: uv sync --group dev
+      - name: Build the Windows installer
+        run: uv run --frozen --no-sync python desktop/build_desktop.py
+      - name: Smoke-test the packaged backend
+        shell: pwsh
+        run: |
+          $env:YORAITO_PORT = "17859"
+          $env:YORAITO_HOME = Join-Path $env:RUNNER_TEMP "yoraito-recon-smoke"
+          $exe = "desktop\stage\backend\recon-backend\recon-backend.exe"
+          if (-not (Test-Path $exe)) { throw "The backend was not built: $exe" }
+          $p = Start-Process -FilePath $exe -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 40; $i++) {
+            try {
+              $health = Invoke-RestMethod -Uri "http://127.0.0.1:17859/api/health" -TimeoutSec 2
+              if ($health.status -eq "ok" -or $health.ok -eq $true) { $ok = $true; break }
+            } catch { Start-Sleep -Seconds 1 }
+          }
+          if (-not $ok) { Stop-Process -Id $p.Id -Force; throw "The packaged backend did not answer /api/health." }
+          Stop-Process -Id $p.Id -Force
+      - name: Upload the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: yoraito-recon-windows
+          path: |
+            release/*.exe
+            release/*.sha256
+            release/RELEASE_NOTES.md
+          if-no-files-found: error
+          retention-days: 14
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $installer = Get-ChildItem release\*.exe | Select-Object -First 1
+          $checksum = Get-ChildItem release\*.sha256 | Select-Object -First 1
+          gh release create $tag $installer.FullName $checksum.FullName release\RELEASE_NOTES.md `
+            --repo $env:GITHUB_REPOSITORY --title "Yoraito Recon $tag" --notes-file release\RELEASE_NOTES.md

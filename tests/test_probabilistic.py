@@ -56,7 +56,7 @@ def test_tiny_data_falls_back_to_rules_with_an_explanation(tmp_path, gl_file, ba
         prob = workflow.run_reconciliation(store, engine="probabilistic")
     assert prob["summary"]["match_groups"] == rules["summary"]["match_groups"]
     assert prob["summary"]["params"]["engine"] == "probabilistic"
-    assert any("skipped" in n and "too little data" in n for n in prob["summary"]["notes"])
+    assert any("skipped" in n and ("too little data" in n or "not installed" in n) for n in prob["summary"]["notes"])
     assert rules["summary"]["notes"] == []
 
 

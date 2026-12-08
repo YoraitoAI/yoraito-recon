@@ -1,6 +1,6 @@
 [project]
 name = "yoraito-recon"
-version = "0.1.0.dev0"
+version = "0.1.0a1"
 description = "Open-source account reconciliation engine. Match transactions across GL, bank, and subledger. Fuzzy matching, partial payments, exception reporting. Like BlackLine but free."
 readme = "README.md"
 requires-python = ">=3.11"

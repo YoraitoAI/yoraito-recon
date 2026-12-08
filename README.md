@@ -1,5 +1,7 @@
 # yoraito-recon — Open-Source Account Reconciliation Engine
 
+**Status: alpha.** Check every match and exception against the source files before relying on the reconciliation.
+
 Match transactions across GL, bank, subledger and any number of other sources. Exact, fuzzy and partial-payment
 matching, N-way reconciliation, an exceptions workflow, and optional AI explanations. Local-first: your data stays in
 one DuckDB file on your machine.
