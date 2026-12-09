@@ -373,12 +373,14 @@ def build_installer(tool: dict, notices: Path | None) -> Path:
     return installer
 
 
-def publish_mcp_asset(mcp_exe: Path | None) -> Path | None:
-    """Put the MCP server beside the installer so it can be downloaded without the app."""
+def publish_mcp_asset(mcp_exe: Path | None, notices: Path | None = None) -> Path | None:
+    """Put the MCP server and its notices beside the installer, so they download without the app."""
     if not mcp_exe:
         return None
     target = RELEASE / mcp_exe.name
     shutil.copy2(mcp_exe, target)
+    if notices and notices.is_file():
+        shutil.copy2(notices, RELEASE / "THIRD-PARTY-NOTICES.txt")
     return target
 
 
@@ -401,6 +403,7 @@ def write_release_notes(
 ) -> None:
     size = installer.stat().st_size
     mcp = tool.get("mcp") or {}
+    notices_line = "* Third-party notices: `THIRD-PARTY-NOTICES.txt`.\n" if (RELEASE / "THIRD-PARTY-NOTICES.txt").is_file() else ""
     mcp_line = ""
     if mcp_asset and mcp_checksum:
         mcp_size = mcp_asset.stat().st_size
@@ -417,7 +420,7 @@ def write_release_notes(
 
 * Installer: `{installer.name}` ({size:,} bytes, {size / (1024 * 1024):.0f} MB), Windows 10/11, 64-bit
 * SHA-256: `{checksum}`. Check it in PowerShell: `Get-FileHash .\\{installer.name} -Algorithm SHA256`
-{mcp_line}* Installs for the current user; no administrator rights needed.
+{mcp_line}{notices_line}* Installs for the current user; no administrator rights needed.
 * Data: `%USERPROFILE%\\.yoraito\\{tool['id']}\\` (or `%YORAITO_HOME%\\{tool['id']}\\`). Uninstalling keeps it.
 * If the installer isn't code-signed yet, Windows SmartScreen shows "Windows protected your PC": click
   **More info**, then **Run anyway**.
@@ -453,7 +456,7 @@ def main() -> None:
         mcp_exe = build_mcp(tool)
     notices = write_notices(tool)
     installer = build_installer(tool, notices)
-    mcp_asset = publish_mcp_asset(mcp_exe)
+    mcp_asset = publish_mcp_asset(mcp_exe, notices)
     checksum = write_checksum(installer)
     mcp_checksum = write_checksum(mcp_asset) if mcp_asset else None
     write_release_notes(tool, installer, checksum, mcp_asset, mcp_checksum)
