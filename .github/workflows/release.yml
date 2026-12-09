@@ -47,6 +47,7 @@ jobs:
             release/*.exe
             release/*.sha256
             release/RELEASE_NOTES.md
+            release/THIRD-PARTY-NOTICES.txt
           if-no-files-found: error
           retention-days: 14
       - name: Publish the release
@@ -56,7 +57,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = $env:GITHUB_REF_NAME
-          $installer = Get-ChildItem release\*.exe | Select-Object -First 1
-          $checksum = Get-ChildItem release\*.sha256 | Select-Object -First 1
-          gh release create $tag $installer.FullName $checksum.FullName release\RELEASE_NOTES.md `
+          $assets = @(Get-ChildItem release\*.exe, release\*.sha256, release\RELEASE_NOTES.md, release\THIRD-PARTY-NOTICES.txt -ErrorAction SilentlyContinue | ForEach-Object FullName)
+          if ($assets.Count -lt 3) { throw "Expected the installer, MCP server and checksums in release/." }
+          gh release create $tag @assets `
             --repo $env:GITHUB_REPOSITORY --title "Yoraito Recon $tag" --notes-file release\RELEASE_NOTES.md
