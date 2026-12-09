@@ -60,4 +60,4 @@ jobs:
           $assets = @(Get-ChildItem release\*.exe, release\*.sha256, release\RELEASE_NOTES.md, release\THIRD-PARTY-NOTICES.txt -ErrorAction SilentlyContinue | ForEach-Object FullName)
           if ($assets.Count -lt 3) { throw "Expected the installer, MCP server and checksums in release/." }
           gh release create $tag @assets `
-            --repo $env:GITHUB_REPOSITORY --title "Yoraito Recon $tag" --notes-file release\RELEASE_NOTES.md
+            --repo $env:GITHUB_REPOSITORY --title "Yoraito Recon $tag" --notes-file release\RELEASE_NOTES.md --prerelease
