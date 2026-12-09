@@ -403,6 +403,7 @@ def write_release_notes(
 ) -> None:
     size = installer.stat().st_size
     mcp = tool.get("mcp") or {}
+    data_dir = "%USERPROFILE%\\.yoraito-recon"
     notices_line = "* Third-party notices: `THIRD-PARTY-NOTICES.txt`.\n" if (RELEASE / "THIRD-PARTY-NOTICES.txt").is_file() else ""
     mcp_line = ""
     if mcp_asset and mcp_checksum:
@@ -411,7 +412,7 @@ def write_release_notes(
             f"* MCP server: `{mcp_asset.name}` ({mcp_size:,} bytes, {mcp_size / (1024 * 1024):.0f} MB), "
             f"also installed at `resources/mcp/{mcp_asset.name}`.\n"
             f"  SHA-256: `{mcp_checksum}`. Add it as a local stdio MCP server in YoraitoWork or any MCP client.\n"
-            f"  It reads and writes only `%USERPROFILE%\\.yoraito\\{tool['id']}\\`.\n"
+            f"  It reads and writes only `{data_dir}\\`.\n"
         )
     (RELEASE / "RELEASE_NOTES.md").write_text(
         f"""# {tool['name']} {tool['version']} for Windows
@@ -421,7 +422,7 @@ def write_release_notes(
 * Installer: `{installer.name}` ({size:,} bytes, {size / (1024 * 1024):.0f} MB), Windows 10/11, 64-bit
 * SHA-256: `{checksum}`. Check it in PowerShell: `Get-FileHash .\\{installer.name} -Algorithm SHA256`
 {mcp_line}{notices_line}* Installs for the current user; no administrator rights needed.
-* Data: `%USERPROFILE%\\.yoraito\\{tool['id']}\\` (or `%YORAITO_HOME%\\{tool['id']}\\`). Uninstalling keeps it.
+* Data: `{data_dir}\\` (or `%YORAITO_DB_PATH%`). Uninstalling keeps it.
 * If the installer isn't code-signed yet, Windows SmartScreen shows "Windows protected your PC": click
   **More info**, then **Run anyway**.
 """,
