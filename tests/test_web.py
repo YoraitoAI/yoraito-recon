@@ -32,7 +32,18 @@ def test_index_page_is_the_new_ui():
     response = client.get("/")
     assert response.status_code == 200
     assert "yoraito-recon" in response.text
-    assert "/api/results" in response.text and "/api/exceptions/" in response.text
+    script = client.get("/static/app.js")
+    assert script.status_code == 200
+    assert "/api/results" in script.text and "/api/exceptions/" in script.text
+
+
+def test_index_page_runs_under_the_desktop_csp():
+    """The desktop shell serves every page with script-src 'self': an inline script never runs there."""
+    import re
+    html = client.get("/").text
+    assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html), "inline <script> is blocked by the desktop CSP"
+    assert not re.search(r"\son[a-z]+\s*=", html), "inline on...= handlers are blocked by the desktop CSP"
+    assert '<script src="/static/app.js"></script>' in html
 
 
 def test_ingest_and_match():
