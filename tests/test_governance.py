@@ -500,7 +500,7 @@ def test_web_comments_and_queries():
 
 
 def test_the_page_wires_up_the_new_screens():
-    html = client.get("/").text
+    html = client.get("/").text + client.get("/static/app.js").text      # the page's script lives in app.js
     for needle in ("#/dashboard", "/api/dashboard", "/api/checks", "/api/signoff", "/api/queries", "/api/audit",
                    "checksTab", "signoffTab", "queriesTab", "/api/comments/counts"):
         assert needle in html, needle

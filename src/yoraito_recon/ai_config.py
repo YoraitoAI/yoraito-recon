@@ -5,6 +5,10 @@ store one provider configuration next to the Recon database. The API key is
 write-only through the UI: status responses say whether a key is saved but
 never return it. AI stays off until a provider is saved, or until the
 ``YORAITO_AI_*`` environment variables are set for CLI/MCP use.
+
+Hosted use: when the administrator starts the app with ``OPENROUTER_API_KEY`` set, AI is *managed by the server*. Users
+just switch the assistant on; they never see or type a key, cannot change the provider or key (saving settings is refused),
+and may only pick a model from an allow-list (``OPENROUTER_MODELS``). The key is never sent to the browser.
 """
 
 from __future__ import annotations
@@ -15,17 +19,21 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-PROVIDERS = ("off", "ollama", "openai", "anthropic")
+PROVIDERS = ("off", "ollama", "openai", "anthropic", "openrouter")
 _DEFAULT_BASE = {
     "ollama": "http://localhost:11434/v1",
     "openai": "https://api.openai.com/v1",
     "anthropic": "https://api.anthropic.com",
+    "openrouter": "https://openrouter.ai/api/v1",
 }
 _DEFAULT_MODEL = {
     "ollama": "",
     "openai": "gpt-4o-mini",
     "anthropic": "claude-sonnet-5-5",
+    "openrouter": "openai/gpt-4o-mini",
 }
+# Models users may pick in the chat when OpenRouter is used (the key owner pays, so this is an allow-list).
+OPENROUTER_MODELS = ["openai/gpt-4o-mini", "google/gemini-2.5-flash", "anthropic/claude-sonnet-4.5"]
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]"}
 
 
@@ -76,8 +84,21 @@ def _read_saved() -> dict | None:
     }
 
 
+def managed_key() -> str:
+    """The server-side OpenRouter key (OPENROUTER_API_KEY), or '' when AI is not server-managed."""
+    return os.environ.get("OPENROUTER_API_KEY", "").strip()
+
+
+def is_managed() -> bool:
+    return bool(managed_key())
+
+
 def effective_settings() -> dict:
     """The provider configuration in force, merging saved settings with environment variables."""
+    if is_managed():          # server-managed: the administrator's key and model win over anything saved locally
+        return {"provider": "openrouter", "api_key": managed_key(), "base_url": _DEFAULT_BASE["openrouter"],
+                "model": os.environ.get("OPENROUTER_MODEL", "").strip() or _DEFAULT_MODEL["openrouter"],
+                "source": "server", "configured": True, "enabled": True}
     saved = _read_saved()
     if saved is not None:
         provider = saved["provider"]
@@ -97,6 +118,8 @@ def effective_settings() -> dict:
         if not provider:
             if api_key.startswith("sk-ant-"):
                 provider = "anthropic"
+            elif api_key.startswith("sk-or-"):
+                provider = "openrouter"
             elif api_key or base_url:
                 provider = "openai"
             else:
@@ -110,7 +133,7 @@ def effective_settings() -> dict:
                 "configured": False, "enabled": False}
     resolved_base = base_url or _DEFAULT_BASE[provider]
     local = is_local_url(resolved_base)
-    needs_key = provider == "anthropic" or (provider == "openai" and not local)
+    needs_key = provider in ("anthropic", "openrouter") or (provider == "openai" and not local)
     configured = bool(api_key) if needs_key else True
     return {
         "provider": provider,
@@ -123,10 +146,22 @@ def effective_settings() -> dict:
     }
 
 
+def available_models() -> list[str]:
+    """Models a user may pick in the chat (OpenRouter only; the other providers use one fixed model)."""
+    cfg = effective_settings()
+    if cfg["provider"] != "openrouter" or not cfg["enabled"]:
+        return []
+    raw = os.environ.get("OPENROUTER_MODELS", "")
+    models = [m.strip() for m in raw.split(",") if m.strip()] or list(OPENROUTER_MODELS)
+    return [cfg["model"]] + [m for m in models if m != cfg["model"]]
+
+
 def public_status() -> dict:
     cfg = effective_settings()
     provider = cfg["provider"]
-    if provider == "off":
+    if cfg["source"] == "server":
+        hint = "AI is provided by this server. Nothing to set up."
+    elif provider == "off":
         hint = "AI is off. Open AI settings to choose a provider."
     elif not cfg["configured"]:
         hint = f"{provider} needs an API key. Open AI settings to add it."
@@ -135,23 +170,27 @@ def public_status() -> dict:
     return {
         "configured": cfg["configured"],
         "provider": None if provider == "off" else provider,
-        "model": cfg["model"] if provider != "ollama" else cfg["model"],
+        "model": cfg["model"],
         "base_url": cfg["base_url"] if provider in ("openai", "ollama") else "",
-        "api_key_saved": bool(cfg["api_key"] and cfg["api_key"] != "local"),
+        "api_key_saved": bool(cfg["api_key"] and cfg["api_key"] != "local") and cfg["source"] != "server",
         "source": cfg["source"],
         "hint": hint,
         "providers": list(PROVIDERS),
+        "managed": cfg["source"] == "server",
+        "models": available_models(),
     }
 
 
 def save_settings(provider: str, model: str = "", base_url: str = "", api_key: str = "",
                   clear_api_key: bool = False) -> dict:
     """Validate and store the provider settings. Raises ValueError for an unusable choice."""
+    if is_managed():
+        raise ValueError("AI is managed by the server administrator and cannot be changed here.")
     provider = (provider or "off").strip().lower()
     if provider == "openai-compatible":
         provider = "openai"
     if provider not in PROVIDERS:
-        raise ValueError("Provider must be off, ollama, openai or anthropic.")
+        raise ValueError("Provider must be off, ollama, openai, anthropic or openrouter.")
     if provider == "off":
         _write({"provider": "off"})
         return public_status()
@@ -180,6 +219,8 @@ def save_settings(provider: str, model: str = "", base_url: str = "", api_key: s
         raise ValueError("OpenAI needs an API key unless the base URL is on this computer.")
     if provider == "anthropic" and not key:
         raise ValueError("Anthropic needs an API key.")
+    if provider == "openrouter" and not key:
+        raise ValueError("OpenRouter needs an API key.")
     _write({"provider": provider, "model": model, "base_url": base_url, "api_key": key,
             "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
     return public_status()

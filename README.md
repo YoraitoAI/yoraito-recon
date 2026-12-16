@@ -213,8 +213,8 @@ training needs a reasonable amount of data. Treat probabilistic matches as "very
 
 AI is **off by default** and never decides matches or scores — code does; AI only explains and suggests.
 In the web or desktop app, open **AI settings** in the sidebar (or click the **AI** badge) to choose a provider:
-local **Ollama**, **OpenAI / OpenAI-compatible** (set the base URL for vLLM, LM Studio or a local server), or
-**Anthropic**, with an optional model and API key. The settings are saved in `ai-settings.json` next to the
+local **Ollama**, **OpenAI / OpenAI-compatible** (set the base URL for vLLM, LM Studio or a local server),
+**Anthropic** or **OpenRouter**, with an optional model and API key. The settings are saved in `ai-settings.json` next to the
 Recon database on this computer; the API key is stored write-only and is never shown again. No extra SDK packages
 are needed — calls use plain HTTP. AI stays off until you choose a provider.
 
@@ -222,7 +222,7 @@ For the CLI and MCP server, you can instead set environment variables (only `YOR
 `OPENAI_API_KEY` cannot leak data):
 
 ```bash
-export YORAITO_AI_PROVIDER=ollama           # or openai, anthropic
+export YORAITO_AI_PROVIDER=ollama           # or openai, anthropic, openrouter
 export YORAITO_AI_MODEL=llama3.2            # optional
 export YORAITO_AI_BASE_URL=http://localhost:11434/v1   # optional, for Ollama / OpenAI-compatible servers
 export YORAITO_AI_API_KEY=...               # not needed for Ollama
@@ -230,6 +230,25 @@ export YORAITO_AI_API_KEY=...               # not needed for Ollama
 
 Transaction data in the prompts is sent to whichever provider you configure. With Ollama on this computer, it
 stays on this computer.
+
+### AI assistant (chat), and one shared key for everyone
+
+Switch on **AI assistant** in the sidebar and a small chat button appears at the bottom right. Ask it to summarize the
+current reconciliation, explain the open items, or answer any accounting / finance question. It only talks — matching is
+still done by code. Each message sends the question plus a compact summary of the current results (counts, file names, the
+largest open items) to the provider, never the raw files.
+
+**When several people use one installation, set the key once on the server.** Start the app with
+[OpenRouter](https://openrouter.ai)'s `OPENROUTER_API_KEY` set and nothing else. Users just flip the switch and chat; they never
+see or type a key (it is never sent to the browser, and the *AI settings* screen is hidden and refused). You pay for their usage,
+and they can only choose the model, from an allow-list. On Windows, `run-local.ps1` loads a git-ignored `.env` file next to it:
+
+```
+OPENROUTER_API_KEY=sk-or-...
+OPENROUTER_MODEL=openai/gpt-4o-mini                  # optional: the default model
+OPENROUTER_MODELS=openai/gpt-4o-mini,google/gemini-2.5-flash,anthropic/claude-sonnet-4.5   # optional: what users may pick
+YORAITO_AI_RATE_LIMIT=30                             # optional: chat requests per minute for the whole server
+```
 
 ## Architecture
 

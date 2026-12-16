@@ -16,13 +16,13 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import duckdb
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from yoraito_recon import signoff, workflow
+from yoraito_recon import chat as chat_assistant, signoff, workflow
 from yoraito_recon.dashboard import build_dashboard
 from yoraito_recon.evidence import generate_evidence_pack, generate_report
 from yoraito_recon.parser import detect_columns, parse_file
@@ -140,6 +140,27 @@ def ai_settings_save(body: AiSettingsBody):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     return {**status, "saved": True}
+
+
+@app.post("/api/chat")
+def api_chat(payload: dict = Body(...)):
+    """The AI assistant. Body: {"messages": [{"role": "user"|"assistant", "content": "..."}], "model": optional}.
+
+    Returns {"reply": "..."}. With a server-managed key (OPENROUTER_API_KEY) users never see it; they may only pick a model
+    from the allow-list.
+    """
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        raise HTTPException(status_code=400, detail="messages must be a list.")
+    try:
+        with _store() as store:
+            return {"reply": chat_assistant.reply(store, messages, payload.get("model") or None)}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except chat_assistant.RateLimited as e:
+        raise HTTPException(status_code=429, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=str(e))
 
 
 # -- sources -------------------------------------------------------------

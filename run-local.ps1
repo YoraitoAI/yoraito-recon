@@ -30,6 +30,16 @@ if ($LASTEXITCODE -ne 0) {
   if ($LASTEXITCODE -ne 0) { throw 'pip install failed' }
 }
 
+# Optional .env (git-ignored) with settings such as the AI assistant's OPENROUTER_API_KEY. Only YORAITO_* and OPENROUTER_* names are read.
+$envFile = Join-Path $PSScriptRoot '.env'
+if (Test-Path $envFile) {
+  foreach ($line in Get-Content $envFile) {
+    if ($line -match '^\s*((?:YORAITO|OPENROUTER)_[A-Z0-9_]+)\s*=\s*(.*?)\s*$') {
+      [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2].Trim('"').Trim("'"), 'Process')
+    }
+  }
+}
+
 if (-not $UseHomeDb) {
   New-Item -ItemType Directory -Force .local-data | Out-Null
   $env:YORAITO_DB_PATH = Join-Path $PSScriptRoot '.local-data\recon.duckdb'

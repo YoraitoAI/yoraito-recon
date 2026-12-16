@@ -9,11 +9,14 @@ setting ``YORAITO_AI_*`` variables before starting the CLI/MCP server. A
 running Ollama is never picked up silently.
 
 Providers: local Ollama, OpenAI (and OpenAI-compatible: Ollama, vLLM, LM Studio),
-Anthropic. Calls use plain HTTP (``urllib``), so the desktop app needs no extra
+Anthropic, OpenRouter (one key for many models; set ``OPENROUTER_API_KEY`` on the server and users never need a key). Calls use plain HTTP (``urllib``), so the desktop app needs no extra
 SDK packages for any provider.
 
+Server-managed OpenRouter (see ``ai_config``): ``OPENROUTER_API_KEY`` (required), ``OPENROUTER_MODEL`` (default model),
+``OPENROUTER_MODELS`` (comma-separated models users may pick). These win over saved settings.
+
 Environment variables (used when no settings are saved):
-- YORAITO_AI_PROVIDER: "openai", "anthropic", "ollama" — required to enable AI
+- YORAITO_AI_PROVIDER: "openai", "anthropic", "ollama", "openrouter" — required to enable AI
 - YORAITO_AI_API_KEY: API key (not needed for Ollama)
 - YORAITO_AI_BASE_URL: Base URL for OpenAI-compatible endpoints
 - YORAITO_AI_MODEL: Model name. If unset: gpt-4o-mini (OpenAI) / claude-sonnet-5-5
@@ -139,7 +142,60 @@ def get_llm_call() -> Callable[[str, str], str] | None:
         if not model:
             model = _local_model(base_url, "gpt-4o-mini") if _is_local(base_url) else "gpt-4o-mini"
         return _make_openai_call(api_key, base_url, model)
+    elif provider == "openrouter":
+        return _make_openai_call(api_key, base_url, model, _OPENROUTER_HEADERS)
     return None
+
+
+# OpenRouter shows these in its dashboard; they carry no user data.
+_OPENROUTER_HEADERS = {"HTTP-Referer": "https://github.com/YoraitoAI/yoraito-recon", "X-Title": "yoraito-recon"}
+
+
+def get_chat_call(model_choice: str | None = None) -> Callable[[str, list[dict]], str] | None:
+    """A multi-turn chat function ``(system_prompt, [{"role", "content"}, ...]) -> reply``, or None when AI is off.
+
+    ``model_choice`` overrides the configured model; the caller must have checked it against
+    ``ai_config.available_models()`` (so users can only pick what the administrator allows).
+    """
+    cfg = ai_config.effective_settings()
+    if not cfg["enabled"]:
+        return None
+    provider, api_key, base_url, model = cfg["provider"], cfg["api_key"], cfg["base_url"], cfg["model"]
+    model = model_choice or model
+
+    if provider == "anthropic":
+        root = (base_url or "https://api.anthropic.com").rstrip("/")
+        url = root + ("/messages" if root.endswith("/v1") else "/v1/messages")
+
+        def anthropic_chat(system_prompt: str, messages: list[dict]) -> str:
+            reply = _post_json(url, {"model": model or "claude-sonnet-5-5", "max_tokens": 1500,
+                                     "system": system_prompt, "messages": messages},
+                               {"x-api-key": api_key, "anthropic-version": "2023-06-01"})
+            return "".join(b.get("text", "") for b in reply.get("content", []) if b.get("type") == "text")
+        return anthropic_chat
+
+    if provider == "ollama":
+        base_url = base_url or f"{OLLAMA_URL}/v1"
+        model = model or _local_model(base_url, "llama3.2")
+        api_key = api_key or "ollama"
+    elif provider == "openai":
+        base_url = base_url or "https://api.openai.com/v1"
+        if not model:
+            model = _local_model(base_url, "gpt-4o-mini") if _is_local(base_url) else "gpt-4o-mini"
+    url = _chat_completions_url(base_url)
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    if provider == "openrouter":
+        headers.update(_OPENROUTER_HEADERS)
+
+    def openai_chat(system_prompt: str, messages: list[dict]) -> str:
+        reply = _post_json(url, {"model": model, "temperature": 0.3, "max_tokens": 1500,
+                                 "messages": [{"role": "system", "content": system_prompt}, *messages]}, headers)
+        try:
+            return reply["choices"][0]["message"]["content"] or ""
+        except (KeyError, IndexError, TypeError):
+            err = reply.get("error") if isinstance(reply, dict) else None
+            raise RuntimeError((err or {}).get("message") or "The AI provider sent an unexpected reply.") from None
+    return openai_chat
 
 
 def _chat_completions_url(base_url: str) -> str:
@@ -151,10 +207,10 @@ def _chat_completions_url(base_url: str) -> str:
     return root + "/chat/completions"
 
 
-def _make_openai_call(api_key: str, base_url: str, model: str) -> Callable[[str, str], str]:
+def _make_openai_call(api_key: str, base_url: str, model: str, extra_headers: dict | None = None) -> Callable[[str, str], str]:
     """Create an OpenAI-compatible LLM call over HTTP (works in the packaged app without extra SDKs)."""
     url = _chat_completions_url(base_url)
-    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    headers = {**({"Authorization": f"Bearer {api_key}"} if api_key else {}), **(extra_headers or {})}
 
     def llm_call(system_prompt: str, user_prompt: str) -> str:
         reply = _post_json(url, {

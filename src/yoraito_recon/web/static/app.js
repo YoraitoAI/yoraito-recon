@@ -848,12 +848,76 @@ function route() {
 }
 window.addEventListener('hashchange', route);
 
+/* ---------- AI assistant (sidebar toggle + floating chat) ---------- */
+const AI_ICON = ['M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z', 'M8 9h8', 'M8 13h5'];
+const chat = {history: [], busy: false, open: false};
+const CHAT_CHIPS = ['Summarize this reconciliation', 'What needs my attention first?', 'Explain the biggest open items', 'What is a timing difference?'];
+
+function chatAdd(kind, text) {
+  const m = el('div', {class: 'msg ' + kind}, text); const log = $('chat-log');
+  log.append(m); log.scrollTop = log.scrollHeight; return m;
+}
+function chatReset() {
+  chat.history = []; $('chat-log').replaceChildren();
+  chatAdd('bot', 'Hi! I can summarize your reconciliation, explain open items, and answer finance questions.');
+  if (!aiConfigured) chatAdd('note', 'AI is off. Open “AI settings” in the sidebar to choose a provider (or ask your administrator to set it up).');
+  $('chat-log').append(el('div', {class: 'chat-chips'}, CHAT_CHIPS.map(q => el('button', {type: 'button', onclick: () => chatSend(q)}, q))));
+}
+async function chatSend(text) {
+  text = (text || '').trim();
+  if (!text || chat.busy) return;
+  document.querySelectorAll('.chat-chips').forEach(c => c.remove());
+  chat.history.push({role: 'user', content: text}); chatAdd('user', text); $('chat-input').value = '';
+  chat.busy = true; $('chat-send').disabled = true;
+  const wait = chatAdd('bot', 'Thinking…');
+  try {
+    const r = await api('/api/chat', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({messages: chat.history, model: $('chat-model').hidden ? undefined : $('chat-model').value})});
+    chat.history.push({role: 'assistant', content: r.reply}); wait.textContent = r.reply;
+  } catch (err) { chat.history.pop(); wait.className = 'msg err'; wait.textContent = err.message; }
+  chat.busy = false; $('chat-send').disabled = false; $('chat-log').scrollTop = $('chat-log').scrollHeight; $('chat-input').focus();
+}
+function chatOpen(open) {
+  chat.open = open; $('chat-panel').hidden = !open;
+  if (open) { if (!$('chat-log').children.length) chatReset(); $('chat-input').focus(); }
+}
+function setupModels(ai) {
+  const sel = $('chat-model'), models = ai.models || [];
+  sel.replaceChildren(...models.map(m => el('option', {value: m}, m.split('/').pop())));
+  const saved = localStorage.getItem('yoraito.model');
+  sel.value = models.includes(saved) ? saved : (ai.model || models[0] || '');
+  sel.hidden = models.length < 2;
+  sel.onchange = () => localStorage.setItem('yoraito.model', sel.value);
+}
+function setAssistant(on) {
+  localStorage.setItem('yoraito.assistant', on ? '1' : '0');
+  $('ai-toggle').setAttribute('aria-checked', on ? 'true' : 'false');
+  $('chat-fab').hidden = !on; if (!on) chatOpen(false);
+}
+function setupAssistant() {
+  $('ai-toggle').append(icon(AI_ICON), 'AI assistant', el('span', {class: 'sw'}));
+  $('chat-fab').append(icon(AI_ICON));
+  const toggle = () => setAssistant($('ai-toggle').getAttribute('aria-checked') !== 'true');
+  $('ai-toggle').addEventListener('click', toggle);
+  $('ai-toggle').addEventListener('keydown', e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toggle(); } });
+  $('chat-fab').addEventListener('click', () => chatOpen(!chat.open));
+  $('chat-close').addEventListener('click', () => { chatOpen(false); $('chat-fab').focus(); });
+  $('chat-clear').addEventListener('click', chatReset);
+  $('chat-form').addEventListener('submit', e => { e.preventDefault(); chatSend($('chat-input').value); });
+  $('chat-input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); chatSend($('chat-input').value); } });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && chat.open) chatOpen(false); });
+  setAssistant(localStorage.getItem('yoraito.assistant') === '1');
+}
+
+
 function updateAiBadge(ai) {
   aiConfigured = !!(ai && ai.configured);
+  const managed = !!(ai && ai.managed);            // the server owner set the key: users cannot see or change it
+  $('nav-ai').hidden = managed; $('ai-badge').disabled = managed; setupModels(ai || {});
   const b = $('ai-badge');
   b.textContent = aiConfigured ? `AI: on (${ai.provider || 'configured'})` : 'AI: off';
   b.className = 'badge ' + (aiConfigured ? 'on' : 'off');
   b.title = (ai && ai.hint) || 'Open AI settings';
+  const note = $('privacy-note'); if (note) note.textContent = aiConfigured ? 'Your files stay on this computer. With AI on, only the questions you ask and a summary of your results go to the AI provider.' : 'Your files stay on this computer. Nothing is uploaded to the internet.';
 }
 async function refreshAiStatus() {
   try { const ai = await api('/api/ai/settings'); updateAiBadge(ai); return ai; }
@@ -865,7 +929,8 @@ function buildAiDialog() {
     el('option', {value: 'off'}, 'Off'),
     el('option', {value: 'ollama'}, 'Ollama (local model)'),
     el('option', {value: 'openai'}, 'OpenAI / OpenAI-compatible'),
-    el('option', {value: 'anthropic'}, 'Anthropic (Claude)'));
+    el('option', {value: 'anthropic'}, 'Anthropic (Claude)'),
+    el('option', {value: 'openrouter'}, 'OpenRouter (many models)'));
   const model = el('input', {type: 'text', id: 'ai-model', name: 'model', maxlength: 120, autocomplete: 'off', placeholder: 'Default for the provider'});
   const baseUrl = el('input', {type: 'text', id: 'ai-base', name: 'base_url', maxlength: 300, autocomplete: 'off', placeholder: 'https://api.openai.com/v1'});
   const apiKey = el('input', {type: 'password', id: 'ai-key', name: 'api_key', maxlength: 300, autocomplete: 'off', placeholder: 'Paste API key'});
@@ -893,11 +958,12 @@ function buildAiDialog() {
       ollama: 'Use a model installed in Ollama on this computer. No API key needed. Leave the model blank to use the first installed one.',
       openai: 'Your API key is stored only on this computer. Set the base URL for an OpenAI-compatible server (vLLM, LM Studio, local Ollama at http://localhost:11434/v1).',
       anthropic: 'Your Anthropic API key is stored only on this computer.',
+      openrouter: 'One OpenRouter key for many models (model ids look like openai/gpt-4o-mini). The key is stored only on this computer. On a shared server, the administrator sets OPENROUTER_API_KEY instead and users need nothing.',
     };
     help.textContent = hints[p] || hints.off;
     const off = p === 'off';
-    model.disabled = off; baseUrl.disabled = off || p === 'anthropic'; apiKey.disabled = off;
-    baseUrl.parentElement.hidden = off || p === 'anthropic';
+    model.disabled = off; baseUrl.disabled = off || p === 'anthropic' || p === 'openrouter'; apiKey.disabled = off;
+    baseUrl.parentElement.hidden = off || p === 'anthropic' || p === 'openrouter';
     baseUrl.placeholder = p === 'ollama' ? 'http://localhost:11434/v1' : 'https://api.openai.com/v1';
   };
   provider.addEventListener('change', syncFields);
@@ -934,7 +1000,7 @@ async function openAiSettings() {
   $('nav-ai').append(icon(ICONS.ai), 'AI settings');
   $('nav-ai').addEventListener('click', openAiSettings);
   $('ai-badge').addEventListener('click', openAiSettings);
-  setupReconcile();
+  setupReconcile(); setupAssistant();
   refreshAiStatus();
   try { state = await api('/api/results'); } catch (err) { toast('Could not load data: ' + err.message, true); state = {sources: [], summary: {has_run: false, stale: false, open_exceptions: 0}, match_groups: [], unmatched: {}, exceptions: []}; }
   updateHistoryCount(); route();
