@@ -14,6 +14,7 @@ from conftest import GL_CSV, BANK_CSV
 
 client = TestClient(app)
 MSG = [{"role": "user", "content": "hi"}]
+MODEL = "test/model-a"
 
 
 class FakeResponse:
@@ -34,12 +35,22 @@ class FakeResponse:
 
 def test_openrouter_key_on_the_server_turns_ai_on(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-secret-123")
+    monkeypatch.setenv("OPENROUTER_MODEL", MODEL)
     cfg = ai_config.effective_settings()
-    assert (cfg["provider"], cfg["model"], cfg["source"], cfg["enabled"]) == ("openrouter", "openai/gpt-4o-mini", "server", True)
+    assert (cfg["provider"], cfg["model"], cfg["source"], cfg["enabled"]) == ("openrouter", MODEL, "server", True)
     r = client.get("/api/ai/status")
     body = r.json()
     assert body["configured"] and body["provider"] == "openrouter" and body["managed"] is True
     assert body["api_key_saved"] is False and "secret" not in r.text and "sk-or" not in r.text   # the key never leaves the server
+
+
+def test_openrouter_key_on_the_server_needs_a_model(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-secret-123")
+    cfg = ai_config.effective_settings()
+    assert (cfg["provider"], cfg["model"], cfg["source"], cfg["configured"], cfg["enabled"]) == (
+        "openrouter", "", "server", False, False)
+    body = client.get("/api/ai/status").json()
+    assert body["managed"] is True and body["configured"] is False and "OPENROUTER_MODEL" in body["hint"]
 
 
 def test_users_cannot_change_a_managed_setup(monkeypatch):
@@ -52,10 +63,10 @@ def test_users_cannot_change_a_managed_setup(monkeypatch):
 
 def test_model_allow_list(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-x")
-    monkeypatch.setenv("OPENROUTER_MODEL", "google/gemini-2.5-flash")
-    monkeypatch.setenv("OPENROUTER_MODELS", "openai/gpt-4o-mini, anthropic/claude-sonnet-4.5")
-    assert ai_config.available_models() == ["google/gemini-2.5-flash", "openai/gpt-4o-mini", "anthropic/claude-sonnet-4.5"]
-    assert client.get("/api/ai/status").json()["models"][0] == "google/gemini-2.5-flash"
+    monkeypatch.setenv("OPENROUTER_MODEL", "test/model-b")
+    monkeypatch.setenv("OPENROUTER_MODELS", "test/model-a, test/model-b")
+    assert ai_config.available_models() == ["test/model-b", "test/model-a"]
+    assert client.get("/api/ai/status").json()["models"][0] == "test/model-b"
     seen = {}
 
     def fake_get(model_choice=None):
@@ -63,9 +74,9 @@ def test_model_allow_list(monkeypatch):
         return lambda s, m: "ok"
 
     monkeypatch.setattr(chat, "get_chat_call", fake_get)
-    assert client.post("/api/chat", json={"messages": MSG, "model": "openai/gpt-4o-mini"}).status_code == 200
-    assert seen["m"] == "openai/gpt-4o-mini"
-    assert client.post("/api/chat", json={"messages": MSG, "model": "openai/o1-pro"}).status_code == 400   # not allowed: no spend
+    assert client.post("/api/chat", json={"messages": MSG, "model": "test/model-a"}).status_code == 200
+    assert seen["m"] == "test/model-a"
+    assert client.post("/api/chat", json={"messages": MSG, "model": "test/not-allowed"}).status_code == 400   # not allowed: no spend
 
 
 def test_no_model_picker_for_other_providers(monkeypatch):
@@ -75,7 +86,8 @@ def test_no_model_picker_for_other_providers(monkeypatch):
 
 def test_a_saved_openrouter_key_works_on_a_desktop_install():
     assert client.post("/api/ai/settings", json={"provider": "openrouter"}).status_code == 400      # needs a key
-    r = client.post("/api/ai/settings", json={"provider": "openrouter", "api_key": "sk-or-mine"})
+    assert client.post("/api/ai/settings", json={"provider": "openrouter", "api_key": "sk-or-mine"}).status_code == 400  # needs a model
+    r = client.post("/api/ai/settings", json={"provider": "openrouter", "api_key": "sk-or-mine", "model": MODEL})
     assert r.status_code == 200 and r.json()["configured"] and r.json()["managed"] is False
     assert "sk-or-mine" not in r.text
 
@@ -89,6 +101,7 @@ def test_openrouter_inferred_from_an_sk_or_key(monkeypatch):
 
 def test_chat_request_goes_to_openrouter_with_the_server_key(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    monkeypatch.setenv("OPENROUTER_MODEL", MODEL)
     seen = {}
 
     def fake_urlopen(req, timeout):
@@ -99,14 +112,15 @@ def test_chat_request_goes_to_openrouter_with_the_server_key(monkeypatch):
     assert llm.get_chat_call()("SYS", [{"role": "user", "content": "q"}]) == "hello"
     assert seen["url"] == "https://openrouter.ai/api/v1/chat/completions"
     assert seen["headers"]["Authorization"] == "Bearer sk-or-test" and "X-title" in seen["headers"]
-    assert seen["body"]["model"] == "openai/gpt-4o-mini" and seen["body"]["messages"][0] == {"role": "system", "content": "SYS"}
-    llm.get_chat_call("google/gemini-2.5-flash")("SYS", MSG)
-    assert seen["body"]["model"] == "google/gemini-2.5-flash"
+    assert seen["body"]["model"] == MODEL and seen["body"]["messages"][0] == {"role": "system", "content": "SYS"}
+    llm.get_chat_call("test/model-b")("SYS", MSG)
+    assert seen["body"]["model"] == "test/model-b"
 
 
 def test_other_ai_features_use_openrouter_too(monkeypatch):
     """explain / anomalies go through the same provider settings, with the OpenRouter headers."""
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    monkeypatch.setenv("OPENROUTER_MODEL", MODEL)
     seen = {}
 
     def fake_urlopen(req, timeout):
@@ -120,6 +134,7 @@ def test_other_ai_features_use_openrouter_too(monkeypatch):
 
 def test_provider_error_is_readable(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "bad")
+    monkeypatch.setenv("OPENROUTER_MODEL", MODEL)
 
     def boom(req, timeout):
         raise urllib.error.HTTPError(req.full_url, 401, "no", {}, io.BytesIO(b'{"error": {"message": "No auth"}}'))
@@ -145,6 +160,7 @@ def _seed():
 
 def test_reply_sends_snapshot_and_history(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    monkeypatch.setenv("OPENROUTER_MODEL", MODEL)
     _seed()
     assert client.post("/api/match").status_code == 200
     seen = {}

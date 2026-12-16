@@ -958,13 +958,14 @@ function buildAiDialog() {
       ollama: 'Use a model installed in Ollama on this computer. No API key needed. Leave the model blank to use the first installed one.',
       openai: 'Your API key is stored only on this computer. Set the base URL for an OpenAI-compatible server (vLLM, LM Studio, local Ollama at http://localhost:11434/v1).',
       anthropic: 'Your Anthropic API key is stored only on this computer.',
-      openrouter: 'One OpenRouter key for many models (model ids look like openai/gpt-4o-mini). The key is stored only on this computer. On a shared server, the administrator sets OPENROUTER_API_KEY instead and users need nothing.',
+      openrouter: 'One OpenRouter key for many models (enter a model id such as provider/model-name). The key is stored only on this computer. On a shared server, the administrator sets OPENROUTER_API_KEY and OPENROUTER_MODEL instead and users need nothing.',
     };
     help.textContent = hints[p] || hints.off;
     const off = p === 'off';
     model.disabled = off; baseUrl.disabled = off || p === 'anthropic' || p === 'openrouter'; apiKey.disabled = off;
     baseUrl.parentElement.hidden = off || p === 'anthropic' || p === 'openrouter';
     baseUrl.placeholder = p === 'ollama' ? 'http://localhost:11434/v1' : 'https://api.openai.com/v1';
+    model.placeholder = p === 'openrouter' ? 'provider/model-name' : 'Default for the provider';
   };
   provider.addEventListener('change', syncFields);
   cancel.addEventListener('click', () => dlg.close());

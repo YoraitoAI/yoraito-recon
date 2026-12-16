@@ -98,8 +98,6 @@ but **cannot approve or reject it**: that is a human decision. Example client co
 
 ## Dashboard, checks, sign-off and audit trail
 
-Added from a comparison with the reedai close platform (see [docs/REEDAI_GAP_ANALYSIS.md](docs/REEDAI_GAP_ANALYSIS.md)).
-
 - **Dashboard** (sidebar): reconciled rate, open items and their value, the trend across saved runs, open items by age, coverage per file,
   what kind of problem the open items are, recent runs with their sign-off status, and recent activity.
 - **Checks** tab: deterministic checks on the finished result (never AI): results still match the files, every matched group balances, the files
@@ -214,7 +212,7 @@ training needs a reasonable amount of data. Treat probabilistic matches as "very
 AI is **off by default** and never decides matches or scores — code does; AI only explains and suggests.
 In the web or desktop app, open **AI settings** in the sidebar (or click the **AI** badge) to choose a provider:
 local **Ollama**, **OpenAI / OpenAI-compatible** (set the base URL for vLLM, LM Studio or a local server),
-**Anthropic** or **OpenRouter**, with an optional model and API key. The settings are saved in `ai-settings.json` next to the
+**Anthropic** or **OpenRouter**, with a model and API key (OpenRouter needs a model name). The settings are saved in `ai-settings.json` next to the
 Recon database on this computer; the API key is stored write-only and is never shown again. No extra SDK packages
 are needed — calls use plain HTTP. AI stays off until you choose a provider.
 
@@ -239,14 +237,14 @@ still done by code. Each message sends the question plus a compact summary of th
 largest open items) to the provider, never the raw files.
 
 **When several people use one installation, set the key once on the server.** Start the app with
-[OpenRouter](https://openrouter.ai)'s `OPENROUTER_API_KEY` set and nothing else. Users just flip the switch and chat; they never
+[OpenRouter](https://openrouter.ai)'s `OPENROUTER_API_KEY` and `OPENROUTER_MODEL` set. Users just flip the switch and chat; they never
 see or type a key (it is never sent to the browser, and the *AI settings* screen is hidden and refused). You pay for their usage,
 and they can only choose the model, from an allow-list. On Windows, `run-local.ps1` loads a git-ignored `.env` file next to it:
 
 ```
 OPENROUTER_API_KEY=sk-or-...
-OPENROUTER_MODEL=openai/gpt-4o-mini                  # optional: the default model
-OPENROUTER_MODELS=openai/gpt-4o-mini,google/gemini-2.5-flash,anthropic/claude-sonnet-4.5   # optional: what users may pick
+OPENROUTER_MODEL=your-model-id                       # required: the model the assistant uses
+OPENROUTER_MODELS=model-one,model-two                # optional: other models users may pick
 YORAITO_AI_RATE_LIMIT=30                             # optional: chat requests per minute for the whole server
 ```
 
