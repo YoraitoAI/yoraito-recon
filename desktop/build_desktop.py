@@ -423,7 +423,8 @@ def write_release_notes(
 * SHA-256: `{checksum}`. Check it in PowerShell: `Get-FileHash .\\{installer.name} -Algorithm SHA256`
 {mcp_line}{notices_line}* Installs for the current user; no administrator rights needed.
 * Data: `{data_dir}\\` (or `%YORAITO_DB_PATH%`). Uninstalling keeps it.
-* AI is optional and off by default: open **AI settings** in the sidebar to choose Ollama (local), OpenAI/OpenAI-compatible or Anthropic. No API call is made until you save a provider.
+* **Dashboard, checks and sign-off:** a dashboard, deterministic reliability checks, per-run sign-off with audit trail, exception comments and clarification queries across the web app, CLI and MCP; agents can submit for review but cannot approve or reject.
+* **AI is optional and off by default:** the AI assistant chat and AI settings use local Ollama, OpenAI/OpenAI-compatible, Anthropic or OpenRouter. On a shared server set `OPENROUTER_API_KEY` and `OPENROUTER_MODEL`. No API call is made until you choose a provider or switch AI on.
 * If the installer isn't code-signed yet, Windows SmartScreen shows "Windows protected your PC": click
   **More info**, then **Run anyway**.
 """,
