@@ -76,6 +76,11 @@ yoraito-recon match --engine probabilistic   # add the Splink pass (--min-probab
 yoraito-recon report --out report.txt
 yoraito-recon evidence --out evidence     # writes evidence.json + evidence.zip
 yoraito-recon sources | summary | detect-columns FILE | coa-suggest A.csv B.csv | reset --yes
+yoraito-recon dashboard                   # KPIs, ageing, coverage per file
+yoraito-recon checks                      # reliability checks; exit code 2 when the sign-off gate is closed
+yoraito-recon signoff submit --by "Asha"  # also: approve | reject | reopen (--comment ...), or no action for the status
+yoraito-recon audit                       # who did what, newest first
+yoraito-recon queries                     # clarification requests for the open items, one message per file
 ```
 Every data command accepts `--db PATH`. Default database: `$YORAITO_DB_PATH`, else `~/.yoraito-recon/data.duckdb`.
 
@@ -83,11 +88,29 @@ Every data command accepts `--db PATH`. Default database: `$YORAITO_DB_PATH`, el
 
 `yoraito-recon-mcp` speaks MCP over stdio. Tools: `recon_ingest`, `recon_match`, `recon_exceptions`, `recon_summary`,
 `recon_resolve_exception`, `recon_report`, `recon_history`, `recon_export_excel`, `recon_find_duplicates`, and the AI helpers `recon_suggest_columns`, `recon_suggest_matches`,
-`recon_explain_exception`, `recon_detect_anomalies`, `recon_generate_rules`. Example client config:
+`recon_explain_exception`, `recon_detect_anomalies`, `recon_generate_rules`, and the review tools `recon_checks`, `recon_dashboard`,
+`recon_queries`, `recon_signoff_status`, `recon_submit_for_review`. Agents can read everything and submit a reconciliation for review,
+but **cannot approve or reject it**: that is a human decision. Example client config:
 
 ```json
 { "mcpServers": { "yoraito-recon": { "command": "yoraito-recon-mcp" } } }
 ```
+
+## Dashboard, checks, sign-off and audit trail
+
+- **Dashboard** (sidebar): reconciled rate, open items and their value, the trend across saved runs, open items by age, coverage per file,
+  what kind of problem the open items are, recent runs with their sign-off status, and recent activity.
+- **Checks** tab: deterministic checks on the finished result (never AI): results still match the files, every matched group balances, the files
+  cover overlapping dates, share of items still open (<10% pass, 10-30% warn, >30% fail), low-confidence matches, material open items,
+  ageing, per-file coverage, plus the running-balance and duplicate checks. Each shows its evidence. A **critical** failure closes the sign-off gate.
+- **Sign-off** tab: submit, approve, reject or reopen a saved run, each with your name and a comment where it matters (rejecting, reopening, or
+  approving while items are open). Approval is **blocked while a critical check fails**, is **reset automatically** if the results change or an item is
+  resolved afterwards, and the page says if the same person prepared and approved it. The full **audit trail** (runs, resolve/dismiss/reopen, comments,
+  every sign-off step) is below. It is a local tool with no accounts: the name is whatever you type, and is remembered only in your browser.
+- **Queries** tab: every open item turned into a question for the owner of its file, ranked by amount and age, with a ready-to-send message per file
+  (copy, or open in your email app). Optional AI polish keeps the wording tidy and is discarded if it changes any amount.
+- **Comments** on each item in *Needs review* (append-only threads).
+- The audit trail, checks and sign-off are included in the evidence pack (`evidence.json` -> `review`).
 
 ## Real-world files
 
@@ -188,8 +211,8 @@ training needs a reasonable amount of data. Treat probabilistic matches as "very
 
 AI is **off by default** and never decides matches or scores — code does; AI only explains and suggests.
 In the web or desktop app, open **AI settings** in the sidebar (or click the **AI** badge) to choose a provider:
-local **Ollama**, **OpenAI / OpenAI-compatible** (set the base URL for vLLM, LM Studio or a local server), or
-**Anthropic**, with an optional model and API key. The settings are saved in `ai-settings.json` next to the
+local **Ollama**, **OpenAI / OpenAI-compatible** (set the base URL for vLLM, LM Studio or a local server),
+**Anthropic** or **OpenRouter**, with a model and API key (OpenRouter needs a model name). The settings are saved in `ai-settings.json` next to the
 Recon database on this computer; the API key is stored write-only and is never shown again. No extra SDK packages
 are needed — calls use plain HTTP. AI stays off until you choose a provider.
 
@@ -197,7 +220,7 @@ For the CLI and MCP server, you can instead set environment variables (only `YOR
 `OPENAI_API_KEY` cannot leak data):
 
 ```bash
-export YORAITO_AI_PROVIDER=ollama           # or openai, anthropic
+export YORAITO_AI_PROVIDER=ollama           # or openai, anthropic, openrouter
 export YORAITO_AI_MODEL=llama3.2            # optional
 export YORAITO_AI_BASE_URL=http://localhost:11434/v1   # optional, for Ollama / OpenAI-compatible servers
 export YORAITO_AI_API_KEY=...               # not needed for Ollama
@@ -205,6 +228,25 @@ export YORAITO_AI_API_KEY=...               # not needed for Ollama
 
 Transaction data in the prompts is sent to whichever provider you configure. With Ollama on this computer, it
 stays on this computer.
+
+### AI assistant (chat), and one shared key for everyone
+
+Switch on **AI assistant** in the sidebar and a small chat button appears at the bottom right. Ask it to summarize the
+current reconciliation, explain the open items, or answer any accounting / finance question. It only talks — matching is
+still done by code. Each message sends the question plus a compact summary of the current results (counts, file names, the
+largest open items) to the provider, never the raw files.
+
+**When several people use one installation, set the key once on the server.** Start the app with
+[OpenRouter](https://openrouter.ai)'s `OPENROUTER_API_KEY` and `OPENROUTER_MODEL` set. Users just flip the switch and chat; they never
+see or type a key (it is never sent to the browser, and the *AI settings* screen is hidden and refused). You pay for their usage,
+and they can only choose the model, from an allow-list. On Windows, `run-local.ps1` loads a git-ignored `.env` file next to it:
+
+```
+OPENROUTER_API_KEY=sk-or-...
+OPENROUTER_MODEL=your-model-id                       # required: the model the assistant uses
+OPENROUTER_MODELS=model-one,model-two                # optional: other models users may pick
+YORAITO_AI_RATE_LIMIT=30                             # optional: chat requests per minute for the whole server
+```
 
 ## Architecture
 

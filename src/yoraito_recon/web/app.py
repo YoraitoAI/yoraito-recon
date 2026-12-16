@@ -16,13 +16,14 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import duckdb
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from yoraito_recon import workflow
+from yoraito_recon import chat as chat_assistant, signoff, workflow
+from yoraito_recon.dashboard import build_dashboard
 from yoraito_recon.evidence import generate_evidence_pack, generate_report
 from yoraito_recon.parser import detect_columns, parse_file
 from yoraito_recon.storage import ReconStore
@@ -141,6 +142,27 @@ def ai_settings_save(body: AiSettingsBody):
     return {**status, "saved": True}
 
 
+@app.post("/api/chat")
+def api_chat(payload: dict = Body(...)):
+    """The AI assistant. Body: {"messages": [{"role": "user"|"assistant", "content": "..."}], "model": optional}.
+
+    Returns {"reply": "..."}. With a server-managed key (OPENROUTER_API_KEY) users never see it; they may only pick a model
+    from the allow-list.
+    """
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        raise HTTPException(status_code=400, detail="messages must be a list.")
+    try:
+        with _store() as store:
+            return {"reply": chat_assistant.reply(store, messages, payload.get("model") or None)}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except chat_assistant.RateLimited as e:
+        raise HTTPException(status_code=429, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+
+
 # -- sources -------------------------------------------------------------
 
 @app.get("/api/sources")
@@ -241,11 +263,70 @@ def api_summary():
 # -- exceptions ----------------------------------------------------------
 
 @app.post("/api/exceptions/{exception_id}/resolve")
-def api_resolve(exception_id: str, status: str = Form("resolved"), resolution: str = Form("")):
+def api_resolve(exception_id: str, status: str = Form("resolved"), resolution: str = Form(""), actor: str = Form("user")):
     with _store() as store:
-        exc = _run(workflow.set_exception_status, store, exception_id, status, resolution)
+        exc = _run(workflow.set_exception_status, store, exception_id, status, resolution, (actor or "user").strip()[:80] or "user")
     return {"id": exc["id"], "status": exc["status"], "resolution": exc["resolution"],
             "resolved_at": exc["resolved_at"]}
+
+
+@app.get("/api/exceptions/{exception_id}/comments")
+def api_comments(exception_id: str):
+    with _store() as store:
+        return {"comments": signoff.list_comments(store, exception_id)}
+
+
+@app.post("/api/exceptions/{exception_id}/comments")
+def api_add_comment(exception_id: str, comment: str = Form(...), author: str = Form("")):
+    with _store() as store:
+        return _run(signoff.add_comment, store, exception_id, author, comment)
+
+
+@app.get("/api/comments/counts")
+def api_comment_counts():
+    """How many comments each exception has (the Needs review tab shows this as a badge)."""
+    with _store() as store:
+        return {"counts": store.comment_counts()}
+
+
+# -- dashboard, checks, sign-off, audit, queries ---------------------------
+
+@app.get("/api/dashboard")
+def api_dashboard():
+    with _store() as store:
+        return _run(build_dashboard, store)
+
+
+@app.get("/api/checks")
+def api_checks(history_id: str = ""):
+    """The reliability battery for the live results (or for a saved run when history_id is given)."""
+    with _store() as store:
+        return _run(workflow.get_checks, store, history_id or None)
+
+
+@app.get("/api/signoff")
+def api_signoff(history_id: str = ""):
+    with _store() as store:
+        return _run(signoff.get_signoff, store, history_id or None)
+
+
+@app.post("/api/signoff")
+def api_signoff_act(action: str = Form(...), reviewer: str = Form(""), comment: str = Form(""), history_id: str = Form("")):
+    with _store() as store:
+        return _run(signoff.act, store, action, reviewer, comment, history_id or None)
+
+
+@app.get("/api/audit")
+def api_audit(history_id: str = "", limit: int = 200):
+    with _store() as store:
+        return {"audit": signoff.audit_trail(store, history_id or None, limit)}
+
+
+@app.get("/api/queries")
+def api_queries(history_id: str = "", ai: bool = False):
+    """Ready-to-send clarification requests for the open items, grouped by file."""
+    with _store() as store:
+        return _run(workflow.get_queries, store, history_id or None, ai)
 
 
 @app.post("/api/exceptions/{exception_id}/explain")

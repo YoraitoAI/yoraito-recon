@@ -18,7 +18,7 @@ def isolated_env(tmp_path, monkeypatch):
     monkeypatch.setenv("YORAITO_DB_PATH", str(tmp_path / "test-data.duckdb"))
     monkeypatch.setenv("YORAITO_NO_BROWSER", "1")
     for key in list(os.environ):
-        if key.startswith("YORAITO_AI_"):
+        if key.startswith("YORAITO_AI_") or key.startswith("OPENROUTER_"):
             monkeypatch.delenv(key)
     yield
 
