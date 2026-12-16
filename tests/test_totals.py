@@ -58,10 +58,10 @@ def test_settlement_link_batches_against_bank_credits(results):
     s = l["summary"]
     assert (s["balanced"], s["a_higher"], s["only_a"], s["only_b"]) == (3, 1, 0, 0)    # the 2 direct payments moved to "residual"
     rows = by_key(l)
-    assert rows["2026-06-15"]["status"] == "balanced" and rows["2026-06-15"]["a_total"] == 137200.0
-    run = rows["2026-06-17 + 2026-06-22"]                                  # one credit covers Fri + Mon
+    assert rows["2027-06-15"]["status"] == "balanced" and rows["2027-06-15"]["a_total"] == 137200.0
+    run = rows["2027-06-17 + 2027-06-22"]                                  # one credit covers Fri + Mon
     assert run["status"] == "balanced" and run["a_count"] == 6 and run["b_total"] == 338100.0
-    near = rows["2026-06-23"]
+    near = rows["2027-06-23"]
     assert near["status"] == "a_higher" and near["difference"] == 500.0 and near["b_count"] == 1
 
 

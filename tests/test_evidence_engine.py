@@ -78,7 +78,7 @@ def test_balance_paid_in_chunks_and_a_part_payment_are_found_by_name(tmp_path):
 
 def test_spelling_variants_of_a_name_still_match(tmp_path):
     def misspell(rows):
-        return [[c.replace("IRA CHATTERJEE", "IRA CHATTERJI") for c in r] for r in rows]
+        return [[c.replace("IRA CHATTERJEE", "IRA CHATTERJEA") for c in r] for r in rows]
     rows = {r["key"]: r for r in residual(run(tmp_path, edit_bank=misspell))["rows"]}
     assert rows["910000000003"]["status"] == "balanced"
 

@@ -230,10 +230,10 @@ def test_web_delete_all_history():
 
 
 def test_ui_has_both_pages_and_the_excel_download():
-    html = client.get("/").text
+    page = client.get("/").text + client.get("/static/app.js").text
     for needle in ("#/reconcile", "#/history", "/api/export/excel", "/api/history", "Download reconciliation sheet",
                    'id="engine"', "/api/engine", "/api/duplicates", "Possible duplicates"):
-        assert needle in html
+        assert needle in page
 
 
 # -- CLI / MCP -------------------------------------------------------------

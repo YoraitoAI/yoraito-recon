@@ -68,6 +68,7 @@ const PRESETS = {strict: [0, 0, 0.9], normal: [0.01, 3, 0.8], loose: [1, 7, 0.7]
 const ICONS = {
   reconcile: ['M3 12h18', 'M8 7l-5 5 5 5', 'M16 7l5 5-5 5'],
   history: ['M3 12a9 9 0 1 0 3-6.7', 'M3 4v5h5', 'M12 8v4l3 2'],
+  ai: ['M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7z', 'M19 15l.7 2.3L22 18l-2.3.7L19 21l-.7-2.3L16 18l2.3-.7z'],
 };
 
 /* ---------- shared results view (used by the live page and by History) ---------- */
@@ -188,7 +189,7 @@ function reviewRow(e, readonly, onChange) {
   if (!readonly) {
     buttons.push(act('Explain', 'sec', async ev => { ev.target.disabled = true;
       try { const r = await api(`/api/exceptions/${encodeURIComponent(e.id)}/explain`, {method: 'POST'});
-        explainBox.textContent = r.explanation + (r.ai_used ? '' : '\n(AI is off — this is a basic note. Set YORAITO_AI_PROVIDER to enable AI explanations.)'); explainBox.hidden = false; }
+        explainBox.textContent = r.explanation + (r.ai_used ? '' : '\n(AI is off — open “AI settings” in the sidebar to add a model.)'); explainBox.hidden = false; }
       catch (err) { toast(err.message, true); } ev.target.disabled = false; }));
     if (e.status === 'open') buttons.push(act('Resolve', '', () => setStatus(e, 'resolved', onChange)), act('Dismiss', 'sec', () => setStatus(e, 'dismissed', onChange)));
     else buttons.push(act('Reopen', 'sec', () => setStatus(e, 'open', onChange)));
@@ -285,7 +286,7 @@ function insightsTab() {
     el('p', {class: 'muted'}, 'Items that look like the same transaction entered twice within one file (same amount, close dates, same vendor or reference — typos tolerated). Works without AI.'),
     el('div', {style: 'margin-top:8px'}, dupBtn), dupOut,
     el('h3', {style: 'font-size:1rem;margin-top:22px'}, 'AI anomaly detection'),
-    el('p', {class: 'muted'}, 'Outliers and round-number transactions. Needs an AI provider (see the “AI” badge in the sidebar).'),
+    el('p', {class: 'muted'}, 'Outliers and round-number transactions. Needs an AI provider — set one up in AI settings.'),
     el('div', {style: 'margin-top:8px'}, aiBtn), aiOut);
 }
 
@@ -617,15 +618,93 @@ function route() {
 }
 window.addEventListener('hashchange', route);
 
+function updateAiBadge(ai) {
+  aiConfigured = !!(ai && ai.configured);
+  const b = $('ai-badge');
+  b.textContent = aiConfigured ? `AI: on (${ai.provider || 'configured'})` : 'AI: off';
+  b.className = 'badge ' + (aiConfigured ? 'on' : 'off');
+  b.title = (ai && ai.hint) || 'Open AI settings';
+}
+async function refreshAiStatus() {
+  try { const ai = await api('/api/ai/settings'); updateAiBadge(ai); return ai; }
+  catch (err) { const b = $('ai-badge'); b.textContent = 'AI: unknown'; return null; }
+}
+let aiDlg = null;
+function buildAiDialog() {
+  const provider = el('select', {id: 'ai-provider', name: 'provider'},
+    el('option', {value: 'off'}, 'Off'),
+    el('option', {value: 'ollama'}, 'Ollama (local model)'),
+    el('option', {value: 'openai'}, 'OpenAI / OpenAI-compatible'),
+    el('option', {value: 'anthropic'}, 'Anthropic (Claude)'));
+  const model = el('input', {type: 'text', id: 'ai-model', name: 'model', maxlength: 120, autocomplete: 'off', placeholder: 'Default for the provider'});
+  const baseUrl = el('input', {type: 'text', id: 'ai-base', name: 'base_url', maxlength: 300, autocomplete: 'off', placeholder: 'https://api.openai.com/v1'});
+  const apiKey = el('input', {type: 'password', id: 'ai-key', name: 'api_key', maxlength: 300, autocomplete: 'off', placeholder: 'Paste API key'});
+  const help = el('p', {class: 'hint', id: 'ai-help'});
+  const status = el('p', {class: 'hint', id: 'ai-msg', role: 'status'});
+  const cancel = el('button', {type: 'button', class: 'btn sec'}, 'Cancel');
+  const save = el('button', {type: 'submit', class: 'btn'}, 'Save');
+  const form = el('form', {id: 'ai-form'},
+    el('label', {for: 'ai-provider'}, 'Provider', provider),
+    help,
+    el('label', {for: 'ai-model'}, 'Model', model),
+    el('label', {for: 'ai-base', id: 'ai-base-label'}, 'Base URL (OpenAI-compatible servers / Ollama)', baseUrl),
+    el('label', {for: 'ai-key', id: 'ai-key-label'}, 'API key', apiKey),
+    status,
+    el('div', {class: 'row'}, cancel, save));
+  const dlg = el('dialog', {id: 'ai-dialog'},
+    el('h3', {}, 'AI settings'),
+    el('p', {}, 'Choose one model provider for explanations, anomaly detection and suggestions. Settings are saved only on this computer; the API key is never shown again. With Ollama, data stays on this computer.'),
+    form);
+  document.body.append(dlg);
+  const syncFields = () => {
+    const p = provider.value;
+    const hints = {
+      off: 'AI stays off. Everything works without a model; nothing leaves this computer.',
+      ollama: 'Use a model installed in Ollama on this computer. No API key needed. Leave the model blank to use the first installed one.',
+      openai: 'Your API key is stored only on this computer. Set the base URL for an OpenAI-compatible server (vLLM, LM Studio, local Ollama at http://localhost:11434/v1).',
+      anthropic: 'Your Anthropic API key is stored only on this computer.',
+    };
+    help.textContent = hints[p] || hints.off;
+    const off = p === 'off';
+    model.disabled = off; baseUrl.disabled = off || p === 'anthropic'; apiKey.disabled = off;
+    baseUrl.parentElement.hidden = off || p === 'anthropic';
+    baseUrl.placeholder = p === 'ollama' ? 'http://localhost:11434/v1' : 'https://api.openai.com/v1';
+  };
+  provider.addEventListener('change', syncFields);
+  cancel.addEventListener('click', () => dlg.close());
+  form.addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const btn = save; btn.disabled = true; status.textContent = 'Saving…';
+    try {
+      const body = {provider: provider.value, model: model.value.trim(), base_url: baseUrl.value.trim(), api_key: apiKey.value};
+      const ai = await api('/api/ai/settings', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+      updateAiBadge(ai); aiDlg.close(); toast(ai.configured ? `AI is on (${ai.provider})` : 'AI is off');
+    } catch (err) { status.textContent = err.message; }
+    finally { btn.disabled = false; }
+  });
+  return {dlg, provider, model, baseUrl, apiKey, apiKeyLabel: dlg.querySelector('#ai-key-label'), syncFields, status};
+}
+async function openAiSettings() {
+  const ai = await refreshAiStatus() || {provider: 'off', configured: false};
+  if (!aiDlg) aiDlg = buildAiDialog();
+  const {dlg, provider, model, baseUrl, apiKey, syncFields, status} = aiDlg;
+  provider.value = ai.provider || 'off';
+  model.value = ai.provider === 'ollama' ? (ai.model || '') : (ai.model || '');
+  baseUrl.value = ai.base_url || '';
+  apiKey.value = '';
+  apiKey.placeholder = ai.api_key_saved ? 'Key saved — leave blank to keep it' : 'Paste API key';
+  status.textContent = ai.hint || '';
+  syncFields();
+  dlg.showModal();
+}
 (async function init() {
   $('nav-reconcile').append(icon(ICONS.reconcile), 'Reconcile');
   $('nav-history').append(icon(ICONS.history), 'History', el('span', {class: 'count', hidden: true}));
+  $('nav-ai').append(icon(ICONS.ai), 'AI settings');
+  $('nav-ai').addEventListener('click', openAiSettings);
+  $('ai-badge').addEventListener('click', openAiSettings);
   setupReconcile();
-  api('/api/ai/status').then(ai => {
-    aiConfigured = ai.configured;
-    const b = $('ai-badge'); b.textContent = ai.configured ? `AI: on (${ai.provider || 'configured'})` : 'AI: off';
-    b.className = 'badge ' + (ai.configured ? 'on' : 'off'); b.title = ai.hint || '';
-  }).catch(() => { $('ai-badge').textContent = 'AI: unknown'; });
+  refreshAiStatus();
   try { state = await api('/api/results'); } catch (err) { toast('Could not load data: ' + err.message, true); state = {sources: [], summary: {has_run: false, stale: false, open_exceptions: 0}, match_groups: [], unmatched: {}, exceptions: []}; }
   updateHistoryCount(); route();
 })();

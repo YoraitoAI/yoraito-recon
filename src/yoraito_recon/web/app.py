@@ -18,6 +18,7 @@ from pathlib import Path
 import duckdb
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
+from pydantic import BaseModel
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -109,16 +110,35 @@ def health():
 
 @app.get("/api/ai/status")
 def ai_status():
-    """Is an AI provider configured? Reads the environment only (no network probe, never returns keys)."""
-    provider = os.environ.get("YORAITO_AI_PROVIDER", "").strip().lower()
-    has_key = bool(os.environ.get("YORAITO_AI_API_KEY") or os.environ.get("YORAITO_AI_BASE_URL"))
-    configured = provider in ("openai", "anthropic", "ollama") or (not provider and has_key)
-    return {
-        "configured": configured,
-        "provider": provider or ("openai" if configured else None),
-        "hint": None if configured else
-        "AI is off. Set YORAITO_AI_PROVIDER (openai, anthropic or ollama) before starting the app.",
-    }
+    """Is an AI provider configured? Reads saved AI settings / the environment; never returns the key."""
+    from yoraito_recon import ai_config
+    return ai_config.public_status()
+
+
+@app.get("/api/ai/settings")
+def ai_settings_get():
+    """The current provider settings (without the API key)."""
+    from yoraito_recon import ai_config
+    return ai_config.public_status()
+
+
+class AiSettingsBody(BaseModel):
+    provider: str = "off"
+    model: str = ""
+    base_url: str = ""
+    api_key: str = ""
+    clear_api_key: bool = False
+
+
+@app.post("/api/ai/settings")
+def ai_settings_save(body: AiSettingsBody):
+    """Save the AI provider chosen in the app; the key stays local and is never returned by the API."""
+    from yoraito_recon import ai_config
+    try:
+        status = ai_config.save_settings(body.provider, body.model, body.base_url, body.api_key, body.clear_api_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return {**status, "saved": True}
 
 
 # -- sources -------------------------------------------------------------

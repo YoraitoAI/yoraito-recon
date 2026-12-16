@@ -423,6 +423,7 @@ def write_release_notes(
 * SHA-256: `{checksum}`. Check it in PowerShell: `Get-FileHash .\\{installer.name} -Algorithm SHA256`
 {mcp_line}{notices_line}* Installs for the current user; no administrator rights needed.
 * Data: `{data_dir}\\` (or `%YORAITO_DB_PATH%`). Uninstalling keeps it.
+* AI is optional and off by default: open **AI settings** in the sidebar to choose Ollama (local), OpenAI/OpenAI-compatible or Anthropic. No API call is made until you save a provider.
 * If the installer isn't code-signed yet, Windows SmartScreen shows "Windows protected your PC": click
   **More info**, then **Run anyway**.
 """,

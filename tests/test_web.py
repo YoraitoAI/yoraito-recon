@@ -35,6 +35,7 @@ def test_index_page_is_the_new_ui():
     script = client.get("/static/app.js")
     assert script.status_code == 200
     assert "/api/results" in script.text and "/api/exceptions/" in script.text
+    assert 'id="nav-ai"' in response.text and "/api/ai/settings" in script.text
 
 
 def test_index_page_runs_under_the_desktop_csp():
@@ -169,7 +170,32 @@ def test_reset_requires_confirmation():
 
 def test_ai_status_reports_off_by_default():
     r = client.get("/api/ai/status").json()
-    assert r["configured"] is False and "YORAITO_AI_PROVIDER" in r["hint"]
+    assert r["configured"] is False and "AI settings" in r["hint"]
+
+
+def test_ai_settings_can_be_saved_and_never_return_the_key(tmp_path, monkeypatch):
+    r = client.get("/api/ai/settings").json()
+    assert r["configured"] is False and r["provider"] is None
+    assert client.post("/api/ai/settings", json={"provider": "openai"}).status_code == 400
+    saved = client.post("/api/ai/settings", json={"provider": "openai", "api_key": "sk-test-secret", "model": "gpt-4o-mini"})
+    assert saved.status_code == 200 and saved.json()["configured"] is True
+    assert "sk-test-secret" not in saved.text
+    status = client.get("/api/ai/status").json()
+    assert status["provider"] == "openai" and status["api_key_saved"] is True and "sk-test-secret" not in str(status)
+    from yoraito_recon.llm import get_llm_call
+    assert get_llm_call() is not None
+    # Saving a different model without a key keeps the saved key; disabling turns AI off.
+    again = client.post("/api/ai/settings", json={"provider": "openai", "model": "gpt-4o"}).json()
+    assert again["configured"] is True and again["model"] == "gpt-4o"
+    off = client.post("/api/ai/settings", json={"provider": "off"}).json()
+    assert off["configured"] is False and get_llm_call() is None
+    assert client.post("/api/ai/settings", json={"provider": "bogus"}).status_code == 400
+
+
+def test_ai_settings_supports_local_ollama_without_a_key():
+    r = client.post("/api/ai/settings", json={"provider": "ollama", "base_url": "http://localhost:11434/v1", "model": "llama3.2"})
+    assert r.status_code == 200 and r.json()["configured"] is True and r.json()["provider"] == "ollama"
+    assert client.get("/api/ai/status").json()["base_url"] == "http://localhost:11434/v1"
 
 
 def test_rejects_non_local_host_header():

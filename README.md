@@ -187,16 +187,24 @@ training needs a reasonable amount of data. Treat probabilistic matches as "very
 ## Optional AI
 
 AI is **off by default** and never decides matches or scores — code does; AI only explains and suggests.
-Enable it by setting variables *before* starting the app (only `YORAITO_AI_*` is read, so a stray `OPENAI_API_KEY` can't leak data):
+In the web or desktop app, open **AI settings** in the sidebar (or click the **AI** badge) to choose a provider:
+local **Ollama**, **OpenAI / OpenAI-compatible** (set the base URL for vLLM, LM Studio or a local server), or
+**Anthropic**, with an optional model and API key. The settings are saved in `ai-settings.json` next to the
+Recon database on this computer; the API key is stored write-only and is never shown again. No extra SDK packages
+are needed — calls use plain HTTP. AI stays off until you choose a provider.
+
+For the CLI and MCP server, you can instead set environment variables (only `YORAITO_AI_*` is read, so a stray
+`OPENAI_API_KEY` cannot leak data):
 
 ```bash
-pip install -e ".[ai]"
 export YORAITO_AI_PROVIDER=ollama           # or openai, anthropic
 export YORAITO_AI_MODEL=llama3.2            # optional
 export YORAITO_AI_BASE_URL=http://localhost:11434/v1   # optional, for Ollama / OpenAI-compatible servers
 export YORAITO_AI_API_KEY=...               # not needed for Ollama
 ```
-Transaction data in the prompts is sent to whichever provider you configure.
+
+Transaction data in the prompts is sent to whichever provider you configure. With Ollama on this computer, it
+stays on this computer.
 
 ## Architecture
 

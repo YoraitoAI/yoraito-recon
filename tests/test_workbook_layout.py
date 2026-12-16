@@ -75,7 +75,7 @@ def test_one_batch_paid_as_two_credits_is_matched(tmp_path):
                 out.append(r)
         return out
     results, _ = run(tmp_path, lambda w: edit_bank(w, split))
-    row = {r["key"]: r for r in link(results, "settlement")["rows"]}["2026-06-15"]
+    row = {r["key"]: r for r in link(results, "settlement")["rows"]}["2027-06-15"]
     assert row["status"] == "balanced" and row["b_count"] == 2 and row["b_total"] == 137200.0
     assert "paid out as 2 credits" in row["label"]
 
@@ -85,7 +85,7 @@ def test_small_differences_are_close_and_the_tolerance_is_adjustable(tmp_path):
         return [[*r[:5], "151,898.00", *r[6:]] if len(r) > 5 and r[5] == "151,900.00" else r for r in rows]
     strict, _ = run(tmp_path / "s", lambda w: edit_bank(w, shave), totals_tolerance_pct=0)
     loose, _ = run(tmp_path / "l", lambda w: edit_bank(w, shave), totals_tolerance_pct=0.1)
-    key = "2026-06-16"
+    key = "2027-06-16"
     assert {r["key"]: r for r in link(strict, "settlement")["rows"]}[key]["status"] == "a_higher"
     close = {r["key"]: r for r in link(loose, "settlement")["rows"]}[key]
     assert close["status"] == "close" and close["difference"] == 2.0

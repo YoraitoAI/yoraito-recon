@@ -1,16 +1,18 @@
-"""LLM client for AI summaries.
+"""LLM client for AI summaries and explanations.
 
 This is the ONLY place that decides which LLM is used (the CLI, web app and MCP
 server all go through ``get_llm_call``).
 
-**AI is off by default** (Phase 8): nothing is configured unless the user sets
-``YORAITO_AI_*`` variables. A running Ollama is never picked up silently — the
-UI shows whether one is installed (``check_llm_available``), and the user opts in.
+**AI is off by default.** A provider is enabled either by the in-app **AI
+settings** (saved in ``ai-settings.json`` next to the Recon database) or by
+setting ``YORAITO_AI_*`` variables before starting the CLI/MCP server. A
+running Ollama is never picked up silently.
 
-Providers: OpenAI (and OpenAI-compatible: Ollama, vLLM, LM Studio), Anthropic.
+Providers: local Ollama, OpenAI (and OpenAI-compatible: Ollama, vLLM, LM Studio),
+Anthropic. Calls use plain HTTP (``urllib``), so the desktop app needs no extra
+SDK packages for any provider.
 
-Environment variables (nothing else is read, so a stray OPENAI_API_KEY in your
-shell can never silently send model data to a cloud provider):
+Environment variables (used when no settings are saved):
 - YORAITO_AI_PROVIDER: "openai", "anthropic", "ollama" — required to enable AI
 - YORAITO_AI_API_KEY: API key (not needed for Ollama)
 - YORAITO_AI_BASE_URL: Base URL for OpenAI-compatible endpoints
@@ -25,8 +27,12 @@ from __future__ import annotations
 import json
 import os
 import time
+import urllib.error
 import urllib.request
 from typing import Callable
+from urllib.parse import urlsplit
+
+from . import ai_config
 
 OLLAMA_URL = "http://localhost:11434"
 LOCAL_HOST_HINTS = ("ollama", "localhost", "127.0.0.1")
@@ -57,6 +63,25 @@ def _is_local(base_url: str) -> bool:
 def _fetch_json(url: str, timeout: float = 2):
     with urllib.request.urlopen(url, timeout=timeout) as resp:
         return json.loads(resp.read())
+
+
+def _post_json(url: str, body: dict, headers: dict | None = None) -> dict:
+    """A small JSON POST over plain HTTP, with a readable error when the provider refuses."""
+    request = urllib.request.Request(
+        url, data=json.dumps(body).encode("utf-8"), method="POST",
+        headers={"Content-Type": "application/json", **(headers or {})})
+    try:
+        with urllib.request.urlopen(request, timeout=_timeout()) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        detail = ""
+        try:
+            detail = error.read().decode("utf-8", "replace").strip()[:300]
+        except Exception:
+            pass
+        raise RuntimeError(f"HTTP {error.code}: {detail or error.reason}") from None
+    except urllib.error.URLError as error:
+        raise RuntimeError(f"Could not reach {url}: {error.reason}") from None
 
 
 def list_local_models(base_url: str) -> list[str]:
@@ -90,29 +115,21 @@ def _local_model(base_url: str, fallback: str) -> str:
 
 
 def get_llm_call() -> Callable[[str, str], str] | None:
-    """Create an LLM call function based on environment variables.
+    """Create an LLM call function from the saved AI settings or environment variables.
 
     Returns None unless the user explicitly configured a provider (AI is off by
-    default: no provider env, no LLM — even if a local Ollama is running).
+    default: no saved provider, no LLM — even if a local Ollama is running).
     """
-    provider = os.environ.get("YORAITO_AI_PROVIDER", "").lower()
-    api_key = os.environ.get("YORAITO_AI_API_KEY", "")
-    base_url = os.environ.get("YORAITO_AI_BASE_URL", "")
-    model = os.environ.get("YORAITO_AI_MODEL", "")
-
-    if not provider:
-        # Explicit configuration is required. A bare key or base URL still
-        # implies OpenAI-compatible usage (the user set YORAITO_AI_* on purpose),
-        # but a running Ollama alone never enables anything.
-        if api_key.startswith("sk-ant-"):
-            provider = "anthropic"
-        elif api_key or base_url:
-            provider = "openai"
-        else:
-            return None
+    cfg = ai_config.effective_settings()
+    if not cfg["enabled"]:
+        return None
+    provider = cfg["provider"]
+    api_key = cfg["api_key"]
+    base_url = cfg["base_url"]
+    model = cfg["model"]
 
     if provider == "anthropic":
-        return _make_anthropic_call(api_key, model or "claude-sonnet-5-5")
+        return _make_anthropic_call(api_key, model or "claude-sonnet-5-5", base_url)
     elif provider == "ollama":
         base_url = base_url or f"{OLLAMA_URL}/v1"
         model = model or _local_model(base_url, "llama3.2")
@@ -122,79 +139,64 @@ def get_llm_call() -> Callable[[str, str], str] | None:
         if not model:
             model = _local_model(base_url, "gpt-4o-mini") if _is_local(base_url) else "gpt-4o-mini"
         return _make_openai_call(api_key, base_url, model)
-    else:
-        return None
+    return None
+
+
+def _chat_completions_url(base_url: str) -> str:
+    root = base_url.rstrip("/")
+    if root.endswith("/v1"):
+        return root + "/chat/completions"
+    if not urlsplit(root).path.strip("/"):
+        return root + "/v1/chat/completions"
+    return root + "/chat/completions"
 
 
 def _make_openai_call(api_key: str, base_url: str, model: str) -> Callable[[str, str], str]:
-    """Create an OpenAI-compatible LLM call."""
-    def llm_call(system_prompt: str, user_prompt: str) -> str:
-        try:
-            from openai import OpenAI
-        except ImportError:
-            raise ImportError("openai package required. Install with: pip install openai")
+    """Create an OpenAI-compatible LLM call over HTTP (works in the packaged app without extra SDKs)."""
+    url = _chat_completions_url(base_url)
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
 
-        client = OpenAI(api_key=api_key, base_url=base_url, timeout=_timeout(), max_retries=0)
-        response = client.chat.completions.create(
-            model=model,
-            messages=[
+    def llm_call(system_prompt: str, user_prompt: str) -> str:
+        reply = _post_json(url, {
+            "model": model,
+            "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
-            temperature=0.3,
-            max_tokens=2000,
-        )
-        return response.choices[0].message.content or ""
+            "temperature": 0.3,
+            "max_tokens": 2000,
+        }, headers)
+        return (((reply.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
     return llm_call
 
 
-def _make_anthropic_call(api_key: str, model: str) -> Callable[[str, str], str]:
-    """Create an Anthropic LLM call."""
-    def llm_call(system_prompt: str, user_prompt: str) -> str:
-        try:
-            from anthropic import Anthropic
-        except ImportError:
-            raise ImportError("anthropic package required. Install with: pip install anthropic")
+def _make_anthropic_call(api_key: str, model: str, base_url: str = "") -> Callable[[str, str], str]:
+    """Create an Anthropic Messages API call over HTTP (no SDK needed)."""
+    root = (base_url or "https://api.anthropic.com").rstrip("/")
+    url = root + ("/messages" if root.endswith("/v1") else "/v1/messages")
 
-        client = Anthropic(api_key=api_key, timeout=_timeout(), max_retries=0)
-        response = client.messages.create(
-            model=model,
-            max_tokens=2000,
-            system=system_prompt,
-            messages=[{"role": "user", "content": user_prompt}],
-        )
-        return response.content[0].text if response.content else ""
+    def llm_call(system_prompt: str, user_prompt: str) -> str:
+        reply = _post_json(url, {
+            "model": model,
+            "max_tokens": 2000,
+            "system": system_prompt,
+            "messages": [{"role": "user", "content": user_prompt}],
+        }, {"x-api-key": api_key, "anthropic-version": "2023-06-01"})
+        return "".join(block.get("text", "") for block in reply.get("content", []) if block.get("type") == "text")
     return llm_call
 
 
 def check_llm_available() -> dict:
-    """Check which LLM providers are available (probes are cached per session)."""
-    result = {
-        "openai": False,
-        "anthropic": False,
-        "ollama": False,
-        "ollama_models": [],
-        "configured": False,
-        "enabled": False,
-    }
-
-    try:
-        import openai  # noqa: F401
-        result["openai"] = True
-    except ImportError:
-        pass
-
-    try:
-        import anthropic  # noqa: F401
-        result["anthropic"] = True
-    except ImportError:
-        pass
-
+    """Check which LLM providers are available and whether one is configured."""
+    cfg = ai_config.effective_settings()
     models = list_local_models(OLLAMA_URL)
-    result["ollama"] = bool(models)
-    result["ollama_models"] = models
-
-    configured = get_llm_call() is not None
-    result["configured"] = configured
-    result["enabled"] = configured
-    return result
+    return {
+        "openai": True,
+        "anthropic": True,
+        "ollama": bool(models),
+        "ollama_models": models,
+        "configured": cfg["configured"],
+        "enabled": cfg["enabled"],
+        "provider": None if cfg["provider"] == "off" else cfg["provider"],
+        "model": cfg["model"],
+    }

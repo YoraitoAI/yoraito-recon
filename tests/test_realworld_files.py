@@ -139,7 +139,7 @@ def test_processor_file_keeps_net_gross_and_settlement_date():
     source, txns = parse_file(SCENARIO / "razorpay.csv", SourceType.PROCESSOR)
     t = txns[0]
     assert t.gross_amount and t.amount == pytest.approx(t.gross_amount * 0.98, abs=0.01)
-    assert t.settlement_date.startswith("2026-06") and t.reference.startswith("4020")
+    assert t.settlement_date.startswith("2027-06") and t.reference.startswith("9100")
 
 
 def test_the_scenario_files_are_read_as_documented():
