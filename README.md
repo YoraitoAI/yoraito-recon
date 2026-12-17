@@ -1,3 +1,5 @@
+<p align="center"><img src="src/yoraito_recon/web/static/brand/recon-lockup-light.svg" alt="Yoraito Recon" width="360"></p>
+
 # yoraito-recon — Open-Source Account Reconciliation Engine
 
 **Status: alpha.** Check every match and exception against the source files before relying on the reconciliation.

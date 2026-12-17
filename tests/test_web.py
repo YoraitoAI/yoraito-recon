@@ -31,7 +31,7 @@ def test_health():
 def test_index_page_is_the_new_ui():
     response = client.get("/")
     assert response.status_code == 200
-    assert "yoraito-recon" in response.text
+    assert "Yoraito Recon" in response.text and "/static/brand/recon-lockup-paper-transparent.svg" in response.text
     script = client.get("/static/app.js")
     assert script.status_code == 200
     assert "/api/results" in script.text and "/api/exceptions/" in script.text

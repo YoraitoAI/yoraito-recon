@@ -1,31 +1,49 @@
-"""Generate the placeholder Yoraito icon: desktop/assets/icon.ico and desktop/assets/icon.png.
+"""Generate the Yoraito app icon: desktop/assets/icon.ico and desktop/assets/icon.png.
 
-The template ships these two files. Replace desktop/assets/icon.ico with the tool's own logo when there is one;
-nothing else needs to change. Usage:  python desktop/make_icon.py        (needs Pillow)
+Draws the Yoraito mark (ring, arc and check) on an ink tile, matching src/yoraito_recon/web/static/brand/mark.svg.
+Strokes are heavier than in the lockups so the mark stays legible at 16 px. Usage:  python desktop/make_icon.py   (needs Pillow)
 """
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
 OUT = Path(__file__).resolve().parent / "assets"
-BLUE = (67, 97, 238, 255)
+INK, PAPER, GOLD = (16, 25, 46, 255), (250, 248, 243, 255), (217, 164, 65, 255)
 SIZE = 1024
+SS = 2                                   # draw at 2x and scale down for smooth edges
+U = SIZE * SS / 100                      # one unit of the 100x100 design grid, in pixels
+
+
+def _pt(x: float, y: float) -> tuple[float, float]:
+    return x * U, y * U
+
+
+def _dot(d: ImageDraw.ImageDraw, x: float, y: float, r: float, fill) -> None:
+    cx, cy = _pt(x, y)
+    d.ellipse((cx - r * U, cy - r * U, cx + r * U, cy + r * U), fill=fill)
 
 
 def draw_icon() -> Image.Image:
-    img = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
+    img = Image.new("RGBA", (SIZE * SS, SIZE * SS), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    d.rounded_rectangle((0, 0, SIZE - 1, SIZE - 1), radius=SIZE // 5, fill=BLUE)
-    font = None
-    for name in ("segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"):
-        try:
-            font = ImageFont.truetype(name, int(SIZE * 0.62))
-            break
-        except OSError:
-            continue
-    font = font or ImageFont.load_default()
-    d.text((SIZE / 2, SIZE / 2), "Y", font=font, fill=(255, 255, 255, 255), anchor="mm")
-    return img
+    d.rounded_rectangle((0, 0, SIZE * SS - 1, SIZE * SS - 1), radius=22 * U, fill=INK)
+
+    # outer ring (r=37) and, inside it, a quarter arc from 12 o'clock to 3 o'clock (r=30.5), both gold, 3.4 units wide
+    cx, cy = _pt(50, 50)
+    w = round(3.4 * U)
+    r = 37 * U
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=GOLD, width=w)
+    r = 30.5 * U
+    d.arc((cx - r, cy - r, cx + r, cy + r), start=-90, end=0, fill=GOLD, width=w)
+    _dot(d, 50, 19.5, 1.7, GOLD)
+    _dot(d, 80.5, 50, 1.7, GOLD)
+
+    # check, paper, 6.4 units wide with round caps and joint
+    pts = [_pt(34, 50.5), _pt(45, 61.5), _pt(68.5, 38)]
+    d.line(pts, fill=PAPER, width=round(6.4 * U), joint="curve")
+    for x, y in ((34, 50.5), (68.5, 38)):
+        _dot(d, x, y, 3.2, PAPER)
+    return img.resize((SIZE, SIZE), Image.LANCZOS)
 
 
 if __name__ == "__main__":

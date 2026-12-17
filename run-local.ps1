@@ -23,8 +23,14 @@ if (-not (Test-Path .venv\Scripts\python.exe)) {
 }
 $py = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
 
-& $py -c "import yoraito_recon, fastapi, duckdb, uvicorn, mcp" 2>$null
-if ($LASTEXITCODE -ne 0) {
+# "Not installed yet" is an expected answer here, not an error: Windows PowerShell 5.1 would otherwise turn the
+# import failure's stderr into a terminating error (we run with $ErrorActionPreference = 'Stop').
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+& $py -c "import yoraito_recon, fastapi, duckdb, uvicorn, mcp" 2>$null | Out-Null
+$importCode = $LASTEXITCODE
+$ErrorActionPreference = $prevEap
+if ($importCode -ne 0) {
   Write-Host 'Installing yoraito-recon and its dependencies (first run only)...'
   & $py -m pip install --quiet -e ".[dev]"
   if ($LASTEXITCODE -ne 0) { throw 'pip install failed' }

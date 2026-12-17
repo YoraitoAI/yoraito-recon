@@ -25,9 +25,9 @@ from openpyxl.utils import get_column_letter
 
 from .totals import legs_by_txn
 
-_HEADER_FILL = PatternFill("solid", fgColor="3B4CCA")
+_HEADER_FILL = PatternFill("solid", fgColor="10192E")
 _HEADER_FONT = Font(bold=True, color="FFFFFF")
-_TITLE_FONT = Font(bold=True, size=16, color="1A1A2E")
+_TITLE_FONT = Font(bold=True, size=16, color="10192E")
 _BOLD = Font(bold=True)
 _H2 = Font(bold=True, size=12)
 _FILL = {
