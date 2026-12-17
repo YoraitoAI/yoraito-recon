@@ -470,9 +470,9 @@ function svg(tag, attrs, ...kids) { const n = document.createElementNS(SVGNS, ta
 function trendChart(trend) {
   const W = 560, H = 190, L = 34, R = 12, T = 12, B = 30, w = W - L - R, h = H - T - B;
   const root = svg('svg', {class: 'trend', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Reconciled rate across saved runs'});
-  for (const g of [0, 50, 100]) { const y = T + h - (g / 100) * h; root.append(svg('line', {x1: L, x2: W - R, y1: y, y2: y, stroke: '#e3e5f0'}), svg('text', {x: 4, y: y + 3}, g + '%')); }
+  for (const g of [0, 50, 100]) { const y = T + h - (g / 100) * h; root.append(svg('line', {x1: L, x2: W - R, y1: y, y2: y, stroke: '#E8E3D6'}), svg('text', {x: 4, y: y + 3}, g + '%')); }
   const pts = trend.map((t, i) => [L + (trend.length === 1 ? w / 2 : (i / (trend.length - 1)) * w), T + h - (Math.min(100, Math.max(0, t.rate)) / 100) * h, t]);
-  if (pts.length > 1) root.append(svg('polyline', {points: pts.map(p => p[0] + ',' + p[1]).join(' '), fill: 'none', stroke: '#4361ee', 'stroke-width': 2.5, 'stroke-linejoin': 'round'}));
+  if (pts.length > 1) root.append(svg('polyline', {points: pts.map(p => p[0] + ',' + p[1]).join(' '), fill: 'none', stroke: '#10192E', 'stroke-width': 2.5, 'stroke-linejoin': 'round'}));
   for (const [x, y, t] of pts) root.append(svg('circle', {cx: x, cy: y, r: 4.5, fill: t.open ? '#d99a00' : '#1e8e4a', stroke: '#fff', 'stroke-width': 1.5},
     svg('title', {}, `${t.name}\n${fmtDate(t.at)}\n${t.rate}% reconciled · ${t.open} open`)));
   if (pts.length) { root.append(svg('text', {x: L, y: H - 8}, fmtDate(trend[0].at).split(',')[0]));
