@@ -198,6 +198,64 @@ def get_chat_call(model_choice: str | None = None) -> Callable[[str, list[dict]]
     return openai_chat
 
 
+def get_tool_chat(model_choice: str | None = None):
+    """A chat function that lets the model call tools, or None when AI is off or the provider has no tool calling here.
+
+    ``fn(system_prompt, messages, tools, run_tool) -> (reply_text, [tool names used])``. ``tools`` are OpenAI-style function specs and
+    ``run_tool(name, args) -> dict`` executes one (the caller's read-only toolbox). The loop runs at most ``MAX_TOOL_STEPS`` rounds of tool
+    calls; on the last round tools are withheld so the model has to answer. Anthropic is not wired for tools yet: returns None, and the
+    caller falls back to a plain answer from the snapshot and help excerpts.
+    """
+    cfg = ai_config.effective_settings()
+    if not cfg["enabled"] or cfg["provider"] == "anthropic":
+        return None
+    provider, api_key, base_url, model = cfg["provider"], cfg["api_key"], cfg["base_url"], model_choice or cfg["model"]
+    if provider == "ollama":
+        base_url = base_url or f"{OLLAMA_URL}/v1"
+        model = model or _local_model(base_url, "llama3.2")
+        api_key = api_key or "ollama"
+    elif provider == "openai":
+        base_url = base_url or "https://api.openai.com/v1"
+        if not model:
+            model = _local_model(base_url, "gpt-4o-mini") if _is_local(base_url) else "gpt-4o-mini"
+    url = _chat_completions_url(base_url)
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    if provider == "openrouter":
+        headers.update(_OPENROUTER_HEADERS)
+
+    def tool_chat(system_prompt: str, messages: list[dict], tools: list[dict], run_tool) -> tuple[str, list[str]]:
+        convo = [{"role": "system", "content": system_prompt}, *messages]
+        used: list[str] = []
+        for step in range(MAX_TOOL_STEPS + 1):
+            body = {"model": model, "temperature": 0.2, "max_tokens": 1500, "messages": convo}
+            if step < MAX_TOOL_STEPS:
+                body.update(tools=tools, tool_choice="auto")
+            reply = _post_json(url, body, headers)
+            try:
+                msg = reply["choices"][0]["message"]
+            except (KeyError, IndexError, TypeError):
+                err = reply.get("error") if isinstance(reply, dict) else None
+                raise RuntimeError((err or {}).get("message") or "The AI provider sent an unexpected reply.") from None
+            calls = msg.get("tool_calls") or []
+            if not calls or step == MAX_TOOL_STEPS:
+                return msg.get("content") or "", used
+            convo.append({"role": "assistant", "content": msg.get("content"), "tool_calls": calls})
+            for call in calls:
+                fn = call.get("function") or {}
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except ValueError:
+                    args = {}
+                used.append(fn.get("name", ""))
+                convo.append({"role": "tool", "tool_call_id": call.get("id", ""),
+                              "content": json.dumps(run_tool(fn.get("name", ""), args), default=str)})
+        return "", used          # not reached: the last step always returns
+    return tool_chat
+
+
+MAX_TOOL_STEPS = 4
+
+
 def _chat_completions_url(base_url: str) -> str:
     root = base_url.rstrip("/")
     if root.endswith("/v1"):

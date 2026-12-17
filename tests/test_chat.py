@@ -4,6 +4,7 @@ import io
 import json
 import urllib.error
 
+import pytest
 from fastapi.testclient import TestClient
 
 import yoraito_recon.chat as chat
@@ -15,6 +16,12 @@ from conftest import GL_CSV, BANK_CSV
 client = TestClient(app)
 MSG = [{"role": "user", "content": "hi"}]
 MODEL = "test/model-a"
+
+
+@pytest.fixture(autouse=True)
+def no_tool_loop_unless_a_test_wants_it(monkeypatch):
+    """By default the chat answers in one plain call, so no test can reach the network by accident."""
+    monkeypatch.setattr(chat, "get_tool_chat", lambda model_choice=None: None)
 
 
 class FakeResponse:
@@ -205,3 +212,129 @@ def test_rate_limit(monkeypatch):
     chat._recent.clear()
     assert [client.post("/api/chat", json={"messages": MSG}).status_code for _ in range(3)] == [200, 200, 429]
     chat._recent.clear()
+
+
+# -- tools, help excerpts and the figure check -------------------------------------------------------------------------
+
+def _tool_call(name, args, call_id="call_1"):
+    return {"choices": [{"message": {"content": None, "tool_calls": [
+        {"id": call_id, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}}]}
+
+
+def _final(text):
+    return {"choices": [{"message": {"content": text}}]}
+
+
+def test_the_model_can_call_a_tool_and_use_its_result(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    monkeypatch.setenv("OPENROUTER_MODEL", MODEL)
+    monkeypatch.setattr(chat, "get_tool_chat", llm.get_tool_chat)
+    _seed()
+    assert client.post("/api/match").status_code == 200
+    sent = []
+
+    def fake_urlopen(req, timeout):
+        body = json.loads(req.data)
+        sent.append(body)
+        if len(sent) == 1:
+            return FakeResponse(_tool_call("list_open_items", {"limit": 1}))
+        tool_msg = [m for m in body["messages"] if m["role"] == "tool"][0]
+        top = json.loads(tool_msg["content"])["items"][0]
+        return FakeResponse(_final(f"The largest open item is {top['reference'] or top['name']}: {abs(top['amount']):,.2f} in {top['file']}."))
+
+    monkeypatch.setattr(llm.urllib.request, "urlopen", fake_urlopen)
+    r = client.post("/api/chat", json={"messages": [{"role": "user", "content": "what is the largest open item?"}]})
+    assert r.status_code == 200
+    body = r.json()
+    assert len(sent) == 2 and "tools" in sent[0] and sent[0]["tool_choice"] == "auto"
+    assert sent[1]["messages"][-2]["role"] == "assistant" and sent[1]["messages"][-2]["tool_calls"][0]["id"] == "call_1"
+    assert sent[1]["messages"][-1]["tool_call_id"] == "call_1"
+    assert "largest open item" in body["reply"]
+    assert {"kind": "data", "label": "Open items"} in body["sources"] and body["sources"][0]["kind"] == "snapshot"
+    assert body["unverified"] == []                                   # the figure came from the tool, so it is verified
+
+
+def test_the_tool_loop_is_bounded(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    monkeypatch.setenv("OPENROUTER_MODEL", MODEL)
+    monkeypatch.setattr(chat, "get_tool_chat", llm.get_tool_chat)
+    sent = []
+
+    def forever(req, timeout):
+        body = json.loads(req.data)
+        sent.append(body)
+        return FakeResponse(_tool_call("get_checks", {}) if "tools" in body else _final("done"))
+
+    monkeypatch.setattr(llm.urllib.request, "urlopen", forever)
+    r = client.post("/api/chat", json={"messages": MSG})
+    assert r.status_code == 200 and r.json()["reply"] == "done", r.text
+    assert len(sent) == llm.MAX_TOOL_STEPS + 1 and "tools" not in sent[-1]       # tools are withheld on the last round
+
+
+def test_a_model_without_tool_support_still_answers(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    monkeypatch.setenv("OPENROUTER_MODEL", MODEL)
+    monkeypatch.setattr(chat, "get_tool_chat", llm.get_tool_chat)
+    sent = []
+
+    def picky(req, timeout):
+        body = json.loads(req.data)
+        sent.append(body)
+        if "tools" in body:
+            raise urllib.error.HTTPError(req.full_url, 400, "bad", {}, io.BytesIO(b'{"error": {"message": "model does not support tools"}}'))
+        return FakeResponse(_final("plain answer"))
+
+    monkeypatch.setattr(llm.urllib.request, "urlopen", picky)
+    r = client.post("/api/chat", json={"messages": MSG})
+    assert r.status_code == 200 and r.json()["reply"] == "plain answer" and "tools" not in sent[-1]
+
+
+def test_a_real_provider_error_is_not_hidden_by_the_fallback(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    monkeypatch.setenv("OPENROUTER_MODEL", MODEL)
+    monkeypatch.setattr(chat, "get_tool_chat", llm.get_tool_chat)
+
+    def down(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, 402, "pay", {}, io.BytesIO(b'{"error": {"message": "Insufficient credits"}}'))
+
+    monkeypatch.setattr(llm.urllib.request, "urlopen", down)
+    r = client.post("/api/chat", json={"messages": MSG})
+    assert r.status_code == 503 and "402" in r.json()["detail"]
+
+
+def test_anthropic_has_no_tool_loop_and_falls_back_to_plain(monkeypatch):
+    monkeypatch.setenv("YORAITO_AI_PROVIDER", "anthropic")
+    monkeypatch.setenv("YORAITO_AI_API_KEY", "sk-ant-test")
+    assert llm.get_tool_chat() is None and llm.get_chat_call() is not None
+
+
+def test_help_excerpts_reach_the_prompt_only_when_relevant(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    monkeypatch.setenv("OPENROUTER_MODEL", MODEL)
+    prompts = []
+    monkeypatch.setattr(chat, "get_chat_call", lambda model_choice=None: (lambda system, msgs: prompts.append(system) or "ok"))
+    ask = lambda q: client.post("/api/chat", json={"messages": [{"role": "user", "content": q}]}).json()
+    how = ask("what does date too far apart mean?")
+    assert chat.HELP_HEADER.strip() in prompts[-1] and "Date too far apart (date_mismatch)" in prompts[-1]
+    assert any(s["kind"] == "help" and s["label"].startswith("Exceptions") for s in how["sources"])
+    finance = ask("what is accrual accounting?")
+    assert chat.HELP_HEADER.strip() not in prompts[-1] and not any(s["kind"] == "help" for s in finance["sources"])
+    follow = client.post("/api/chat", json={"messages": [{"role": "user", "content": "how do I approve a run?"},
+                                                         {"role": "assistant", "content": "Use the Sign-off tab."},
+                                                         {"role": "user", "content": "and reject?"}]}).json()
+    assert "Sign-off" in prompts[-1] and follow["reply"] == "ok"           # a short follow-up borrows the earlier question
+
+
+def test_figures_not_in_the_data_are_flagged(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    monkeypatch.setenv("OPENROUTER_MODEL", MODEL)
+    _seed()
+    assert client.post("/api/match").status_code == 200
+    monkeypatch.setattr(chat, "get_chat_call", lambda model_choice=None: (lambda s, m: "The unknown deposit is 333.33 but the bank holds 9,999.99."))
+    body = client.post("/api/chat", json={"messages": [{"role": "user", "content": "summarize"}]}).json()
+    assert body["unverified"] == [9999.99]                                  # 333.33 is an open item in the snapshot, 9,999.99 is nowhere
+
+
+def test_the_system_prompt_forbids_writing_and_guessing():
+    p = chat.SYSTEM_PROMPT
+    assert "never claim to have matched" in p and "call a tool" in p and "Never invent" in p

@@ -873,6 +873,9 @@ async function chatSend(text) {
   try {
     const r = await api('/api/chat', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({messages: chat.history, model: $('chat-model').hidden ? undefined : $('chat-model').value})});
     chat.history.push({role: 'assistant', content: r.reply}); wait.textContent = r.reply;
+    const src = (r.sources || []).map(x => x.kind === 'help' ? 'Help: ' + x.label : x.label);
+    const warn = (r.unverified || []).length ? 'Check these figures, they are not in your data (they may be calculated): ' + r.unverified.map(money).join(', ') : '';
+    if (src.length || warn) wait.append(el('div', {class: 'src'}, src.length ? 'Based on: ' + src.join(' · ') : null, src.length && warn ? el('br') : null, warn || null));
   } catch (err) { chat.history.pop(); wait.className = 'msg err'; wait.textContent = err.message; }
   chat.busy = false; $('chat-send').disabled = false; $('chat-log').scrollTop = $('chat-log').scrollHeight; $('chat-input').focus();
 }
