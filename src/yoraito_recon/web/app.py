@@ -146,7 +146,7 @@ def ai_settings_save(body: AiSettingsBody):
 def api_chat(payload: dict = Body(...)):
     """The AI assistant. Body: {"messages": [{"role": "user"|"assistant", "content": "..."}], "model": optional}.
 
-    Returns {"reply": "..."}. With a server-managed key (OPENROUTER_API_KEY) users never see it; they may only pick a model
+    Returns {"reply", "sources", "unverified"}. With a server-managed key (OPENROUTER_API_KEY) users never see it; they may only pick a model
     from the allow-list.
     """
     messages = payload.get("messages")
@@ -154,7 +154,7 @@ def api_chat(payload: dict = Body(...)):
         raise HTTPException(status_code=400, detail="messages must be a list.")
     try:
         with _store() as store:
-            return {"reply": chat_assistant.reply(store, messages, payload.get("model") or None)}
+            return chat_assistant.reply(store, messages, payload.get("model") or None)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except chat_assistant.RateLimited as e:

@@ -234,9 +234,11 @@ stays on this computer.
 ### AI assistant (chat), and one shared key for everyone
 
 Switch on **AI assistant** in the sidebar and a small chat button appears at the bottom right. Ask it to summarize the
-current reconciliation, explain the open items, or answer any accounting / finance question. It only talks — matching is
-still done by code. Each message sends the question plus a compact summary of the current results (counts, file names, the
-largest open items) to the provider, never the raw files.
+current reconciliation, explain the open items, how the app works, or answer any accounting / finance question. It only talks —
+matching is still done by code. It answers from a summary of your results, from the project's own help text, and from read-only lookups
+in your data (open items, transactions, matches, checks, saved runs); every answer says what it was based on. Each message sends the question
+plus those pieces to the provider, never the raw files. **How it works, step by step: [docs/AI_CHATBOT.md](docs/AI_CHATBOT.md).**
+Score it with `python -m yoraito_recon.chat_eval`.
 
 **When several people use one installation, set the key once on the server.** Start the app with
 [OpenRouter](https://openrouter.ai)'s `OPENROUTER_API_KEY` and `OPENROUTER_MODEL` set. Users just flip the switch and chat; they never

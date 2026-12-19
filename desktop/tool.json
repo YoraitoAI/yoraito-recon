@@ -31,6 +31,10 @@
       [
         "src/yoraito_recon/web/static",
         "yoraito_recon/web/static"
+      ],
+      [
+        "src/yoraito_recon/knowledge",
+        "yoraito_recon/knowledge"
       ]
     ],
     "hiddenImports": [
