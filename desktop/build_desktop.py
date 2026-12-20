@@ -424,7 +424,7 @@ def write_release_notes(
 {mcp_line}{notices_line}* Installs for the current user; no administrator rights needed.
 * Data: `{data_dir}\\` (or `%YORAITO_DB_PATH%`). Uninstalling keeps it.
 * **Dashboard, checks and sign-off:** a dashboard, deterministic reliability checks, per-run sign-off with audit trail, exception comments and clarification queries across the web app, CLI and MCP; agents can submit for review but cannot approve or reject.
-* **AI is optional and off by default:** the AI assistant chat and AI settings use local Ollama, OpenAI/OpenAI-compatible, Anthropic or OpenRouter. On a shared server set `OPENROUTER_API_KEY` and `OPENROUTER_MODEL`. No API call is made until you choose a provider or switch AI on.
+* **AI is optional and off by default:** the AI assistant chat and AI settings use local Ollama, OpenAI/OpenAI-compatible, Anthropic or OpenRouter. On a shared server set `OPENROUTER_API_KEY` and `OPENROUTER_MODEL`. No API call is made until you choose a provider or switch AI on. The assistant answers from your results, the project's own help excerpts and read-only lookups, lists what it used, and flags figures not found in your data.
 * If the installer isn't code-signed yet, Windows SmartScreen shows "Windows protected your PC": click
   **More info**, then **Run anyway**.
 """,

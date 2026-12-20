@@ -4,4 +4,4 @@ Match transactions across GL, bank, and subledger. Fuzzy matching, partial payme
 exception reporting. Like BlackLine but free and local-first.
 """
 
-__version__ = "0.1.0a6"
+__version__ = "0.1.0a7"
